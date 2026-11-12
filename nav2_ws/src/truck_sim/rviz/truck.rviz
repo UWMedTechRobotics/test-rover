@@ -1,0 +1,80 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid (0.25 m)
+      Enabled: true
+      Reference Frame: odom
+      Cell Size: 0.25
+      Plane Cell Count: 40
+    - Class: rviz_default_plugins/RobotModel
+      Name: Truck
+      Enabled: true
+      Description Topic:
+        Value: /robot_description
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: true
+      Show Names: true
+      Marker Scale: 0.1
+    - Class: rviz_default_plugins/Axes
+      Name: IMU bno055 (main)
+      Enabled: true
+      Reference Frame: bno055
+      Length: 0.06
+      Radius: 0.004
+    - Class: rviz_default_plugins/Axes
+      Name: IMU lidar_imu (D1R)
+      Enabled: true
+      Reference Frame: lidar_imu
+      Length: 0.06
+      Radius: 0.004
+    - Class: rviz_default_plugins/PointCloud2
+      Name: LiDAR raw (/lidar/points_raw)
+      Enabled: true
+      Topic:
+        Value: /lidar/points_raw
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+      Style: Points
+      Size (Pixels): 2
+      Color Transformer: FlatColor
+      Color: 255; 60; 60
+    - Class: rviz_default_plugins/PointCloud2
+      Name: LiDAR filtered (/lidar/points)
+      Enabled: true
+      Topic:
+        Value: /lidar/points
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+      Style: Points
+      Size (Pixels): 3
+      Color Transformer: AxisColor
+      Axis: Z
+  Global Options:
+    Background Color: 30; 40; 55
+    Fixed Frame: odom
+    Frame Rate: 15
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Measure
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Target Frame: base_link
+      Focal Point:
+        X: 0.6
+        Y: 0
+        Z: 0
+      Distance: 2.2
+      Pitch: 0.55
+      Yaw: 3.4
+      Name: Orbit
+    Saved: ~
+Window Geometry:
+  Width: 1200
+  Height: 800

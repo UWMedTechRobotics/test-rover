@@ -1,0 +1,11 @@
+# Obstacles on the flat ground plane, in world metres. The truck spawns at the origin facing +X
+# (see truck.yaml spawn). Sized for a 0.21 m truck; gaps between them are at least ~0.5 m.
+#   box:  size [x, y, z]
+#   cone: radius (base) and height, standing on the ground
+obstacles:
+  - {name: box_small,  type: box,  x: 0.9, y:  0.35, yaw_deg: 0,  size: [0.10, 0.10, 0.10], color: [0.8, 0.5, 0.1]}
+  - {name: cone_low,   type: cone, x: 1.3, y: -0.30, radius: 0.05, height: 0.15, color: [1.0, 0.35, 0.0]}
+  - {name: box_long,   type: box,  x: 1.9, y:  0.15, yaw_deg: 30, size: [0.30, 0.15, 0.20], color: [0.2, 0.4, 0.8]}
+  - {name: cone_mid,   type: cone, x: 2.5, y: -0.55, radius: 0.08, height: 0.25, color: [1.0, 0.35, 0.0]}
+  - {name: box_big,    type: box,  x: 3.1, y:  0.55, yaw_deg: 0,  size: [0.40, 0.40, 0.25], color: [0.3, 0.6, 0.3]}
+  - {name: cone_tall,  type: cone, x: 3.4, y: -0.35, radius: 0.12, height: 0.40, color: [1.0, 0.35, 0.0]}

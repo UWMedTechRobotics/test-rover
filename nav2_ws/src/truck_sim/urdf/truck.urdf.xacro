@@ -1,0 +1,307 @@
+<?xml version="1.0"?>
+<!-- WPL D12 1:16 pickup: chassis + cab (front) + open bed (rear), rear-wheel drive,
+     front Ackermann steering, Seyond D1R solid-state LiDAR with its integrated IMU on the roof.
+     Every number comes from config/truck.yaml (the launch passes a merged copy as `config`). -->
+<robot name="truck" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="config" default="$(find truck_sim)/config/truck.yaml"/>
+  <xacro:property name="cfg" value="${xacro.load_yaml('$(arg config)')}"/>
+  <xacro:property name="body" value="${cfg['body']}"/>
+  <xacro:property name="wheels" value="${cfg['wheels']}"/>
+  <xacro:property name="steer" value="${cfg['steering']}"/>
+  <xacro:property name="drive" value="${cfg['drive']}"/>
+  <xacro:property name="payload" value="${cfg['payload']}"/>
+  <xacro:property name="lidar" value="${cfg['lidar']}"/>
+  <xacro:property name="limu" value="${cfg['lidar_imu']}"/>
+  <xacro:property name="bno" value="${cfg['bno055']}"/>
+
+  <!-- Derived body geometry (base_link: ground below the rear axle centre). -->
+  <xacro:property name="L" value="${body['length']}"/>
+  <xacro:property name="W" value="${body['width']}"/>
+  <xacro:property name="H" value="${body['height']}"/>
+  <xacro:property name="x_rear" value="${-body['rear_overhang']}"/>
+  <xacro:property name="x_front" value="${x_rear + L}"/>
+  <xacro:property name="z_bottom" value="${body['ground_clearance']}"/>
+  <xacro:property name="z_deck" value="${z_bottom + body['chassis_thickness']}"/>
+  <xacro:property name="cab_L" value="${body['cab_length']}"/>
+  <xacro:property name="bed_L" value="${L - cab_L}"/>
+  <xacro:property name="wall_t" value="${body['bed_wall_thickness']}"/>
+  <xacro:property name="wall_h" value="${body['bed_wall_height']}"/>
+  <xacro:property name="wb" value="${wheels['wheelbase']}"/>
+  <xacro:property name="track" value="${wheels['track_width']}"/>
+  <xacro:property name="r" value="${wheels['radius']}"/>
+  <xacro:property name="max_steer" value="${radians(steer['max_angle_deg'])}"/>
+  <xacro:property name="m" value="${lidar['mount']}"/>
+  <xacro:property name="ls" value="${lidar['size']}"/>
+  <xacro:property name="payload_rest" value="${max(payload['total_mass'] - lidar['mass'], 1e-4)}"/>
+
+  <material name="body_red"><color rgba="0.75 0.1 0.1 1"/></material>
+  <material name="chassis_grey"><color rgba="0.2 0.2 0.2 1"/></material>
+  <material name="tyre_black"><color rgba="0.05 0.05 0.05 1"/></material>
+  <material name="lidar_black"><color rgba="0.1 0.1 0.12 1"/></material>
+
+  <xacro:macro name="box_inertial" params="mass x y z sx sy sz">
+    <inertial>
+      <origin xyz="${x} ${y} ${z}"/>
+      <mass value="${mass}"/>
+      <inertia ixx="${mass * (sy*sy + sz*sz) / 12}" ixy="0" ixz="0"
+               iyy="${mass * (sx*sx + sz*sz) / 12}" iyz="0" izz="${mass * (sx*sx + sy*sy) / 12}"/>
+    </inertial>
+  </xacro:macro>
+
+  <xacro:macro name="box_part" params="name x y z sx sy sz material">
+    <visual name="${name}_visual">
+      <origin xyz="${x} ${y} ${z}"/>
+      <geometry><box size="${sx} ${sy} ${sz}"/></geometry>
+      <material name="${material}"/>
+    </visual>
+    <collision name="${name}_collision">
+      <origin xyz="${x} ${y} ${z}"/>
+      <geometry><box size="${sx} ${sy} ${sz}"/></geometry>
+    </collision>
+  </xacro:macro>
+
+  <!-- Chassis, cab and open bed: one rigid body. -->
+  <link name="base_link">
+    <xacro:box_inertial mass="${body['mass']}" x="${x_rear + L/2}" y="0" z="${body['com_height']}"
+                        sx="${L}" sy="${W}" sz="${H - z_bottom}"/>
+    <xacro:box_part name="chassis" x="${x_rear + L/2}" y="0" z="${(z_bottom + z_deck)/2}"
+                    sx="${L}" sy="${W}" sz="${z_deck - z_bottom}" material="chassis_grey"/>
+    <xacro:box_part name="cab" x="${x_front - cab_L/2}" y="0" z="${(z_deck + H)/2}"
+                    sx="${cab_L}" sy="${W}" sz="${H - z_deck}" material="body_red"/>
+    <xacro:box_part name="bed_left" x="${x_rear + bed_L/2}" y="${W/2 - wall_t/2}" z="${z_deck + wall_h/2}"
+                    sx="${bed_L}" sy="${wall_t}" sz="${wall_h}" material="body_red"/>
+    <xacro:box_part name="bed_right" x="${x_rear + bed_L/2}" y="${-W/2 + wall_t/2}" z="${z_deck + wall_h/2}"
+                    sx="${bed_L}" sy="${wall_t}" sz="${wall_h}" material="body_red"/>
+    <xacro:box_part name="tailgate" x="${x_rear + wall_t/2}" y="0" z="${z_deck + wall_h/2}"
+                    sx="${wall_t}" sy="${W - 2*wall_t}" sz="${wall_h}" material="body_red"/>
+  </link>
+
+  <xacro:macro name="wheel" params="name">
+    <link name="${name}">
+      <inertial>
+        <mass value="${wheels['mass']}"/>
+        <inertia ixx="${wheels['mass'] * (3*r*r + wheels['width']**2) / 12}" ixy="0" ixz="0"
+                 iyy="${wheels['mass'] * r * r / 2}" iyz="0"
+                 izz="${wheels['mass'] * (3*r*r + wheels['width']**2) / 12}"/>
+      </inertial>
+      <visual>
+        <origin rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="${r}" length="${wheels['width']}"/></geometry>
+        <material name="tyre_black"/>
+      </visual>
+      <collision>
+        <origin rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="${r}" length="${wheels['width']}"/></geometry>
+      </collision>
+    </link>
+    <gazebo reference="${name}">
+      <mu1>${wheels['friction']}</mu1>
+      <mu2>${wheels['friction']}</mu2>
+    </gazebo>
+  </xacro:macro>
+
+  <!-- Rear (driven) wheels. -->
+  <xacro:macro name="rear_wheel" params="side y">
+    <xacro:wheel name="rear_${side}_wheel"/>
+    <joint name="rear_${side}_wheel_joint" type="continuous">
+      <parent link="base_link"/>
+      <child link="rear_${side}_wheel"/>
+      <origin xyz="0 ${y} ${r}"/>
+      <axis xyz="0 1 0"/>
+    </joint>
+  </xacro:macro>
+  <xacro:rear_wheel side="left" y="${track/2}"/>
+  <xacro:rear_wheel side="right" y="${-track/2}"/>
+
+  <!-- Front (steered, free-rolling) wheels: base_link -> knuckle (z) -> wheel (y). -->
+  <xacro:macro name="front_wheel" params="side y">
+    <link name="front_${side}_knuckle">
+      <inertial>
+        <mass value="${steer['knuckle_mass']}"/>
+        <inertia ixx="1e-7" ixy="0" ixz="0" iyy="1e-7" iyz="0" izz="1e-7"/>
+      </inertial>
+    </link>
+    <joint name="front_${side}_steering_joint" type="revolute">
+      <parent link="base_link"/>
+      <child link="front_${side}_knuckle"/>
+      <origin xyz="${wb} ${y} ${r}"/>
+      <axis xyz="0 0 1"/>
+      <limit lower="${-max_steer}" upper="${max_steer}" effort="5" velocity="10"/>
+    </joint>
+    <xacro:wheel name="front_${side}_wheel"/>
+    <joint name="front_${side}_wheel_joint" type="continuous">
+      <parent link="front_${side}_knuckle"/>
+      <child link="front_${side}_wheel"/>
+      <axis xyz="0 1 0"/>
+    </joint>
+  </xacro:macro>
+  <xacro:front_wheel side="left" y="${track/2}"/>
+  <xacro:front_wheel side="right" y="${-track/2}"/>
+
+  <!-- Payload remainder (computer + battery): invisible mass, high on the roof. -->
+  <link name="payload_link">
+    <xacro:box_inertial mass="${payload_rest}" x="0" y="0" z="0" sx="0.05" sy="0.05" sz="0.02"/>
+  </link>
+  <joint name="payload_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="payload_link"/>
+    <origin xyz="${payload['com'][0]} ${payload['com'][1]} ${payload['com'][2]}"/>
+  </joint>
+
+  <!-- Seyond Hummingbird D1R: origin = optical centre. -->
+  <link name="lidar_link">
+    <xacro:box_inertial mass="${lidar['mass']}" x="0" y="0" z="0" sx="${ls[0]}" sy="${ls[1]}" sz="${ls[2]}"/>
+    <visual>
+      <geometry><box size="${ls[0]} ${ls[1]} ${ls[2]}"/></geometry>
+      <material name="lidar_black"/>
+    </visual>
+    <collision>
+      <geometry><box size="${ls[0]} ${ls[1]} ${ls[2]}"/></geometry>
+    </collision>
+  </link>
+  <joint name="lidar_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="lidar_link"/>
+    <origin xyz="${m['x']} ${m['y']} ${m['z']}"
+            rpy="${radians(m['roll_deg'])} ${radians(m['pitch_deg'])} ${radians(m['yaw_deg'])}"/>
+  </joint>
+  <gazebo reference="lidar_link">
+    <sensor type="gpu_lidar" name="lidar">
+      <gz_frame_id>lidar_link</gz_frame_id>
+      <topic>/truck/lidar</topic>
+      <update_rate>${lidar['update_rate']}</update_rate>
+      <always_on>1</always_on>
+      <visualize>false</visualize>
+      <lidar>
+        <scan>
+          <horizontal>
+            <samples>${lidar['samples'][0]}</samples>
+            <resolution>1</resolution>
+            <min_angle>${radians(lidar['horizontal_fov_deg'][0])}</min_angle>
+            <max_angle>${radians(lidar['horizontal_fov_deg'][1])}</max_angle>
+          </horizontal>
+          <vertical>
+            <samples>${lidar['samples'][1]}</samples>
+            <resolution>1</resolution>
+            <min_angle>${radians(lidar['vertical_fov_deg'][0])}</min_angle>
+            <max_angle>${radians(lidar['vertical_fov_deg'][1])}</max_angle>
+          </vertical>
+        </scan>
+        <range>
+          <min>${lidar['range'][0]}</min>
+          <max>${lidar['range'][1]}</max>
+          <resolution>${lidar['range_resolution']}</resolution>
+        </range>
+        <noise><type>gaussian</type><mean>0</mean><stddev>${lidar['noise_stddev']}</stddev></noise>
+      </lidar>
+    </sensor>
+  </gazebo>
+
+  <xacro:macro name="noise" params="stddev">
+    <noise type="gaussian"><mean>0</mean><stddev>${stddev}</stddev></noise>
+  </xacro:macro>
+  <!-- IMU sensor body; orientation is absolute, in the world ENU frame (like the BNO055's
+       fused output). -->
+  <xacro:macro name="imu_sensor" params="name frame topic rate gyro accel">
+    <sensor type="imu" name="${name}">
+      <gz_frame_id>${frame}</gz_frame_id>
+      <topic>${topic}</topic>
+      <update_rate>${rate}</update_rate>
+      <always_on>1</always_on>
+      <imu>
+        <orientation_reference_frame><localization>ENU</localization></orientation_reference_frame>
+        <angular_velocity>
+          <x><xacro:noise stddev="${gyro}"/></x>
+          <y><xacro:noise stddev="${gyro}"/></y>
+          <z><xacro:noise stddev="${gyro}"/></z>
+        </angular_velocity>
+        <linear_acceleration>
+          <x><xacro:noise stddev="${accel}"/></x>
+          <y><xacro:noise stddev="${accel}"/></y>
+          <z><xacro:noise stddev="${accel}"/></z>
+        </linear_acceleration>
+      </imu>
+    </sensor>
+  </xacro:macro>
+
+  <!-- Secondary IMU, integrated in the D1R. The frame always exists; the sensor is optional.
+       A tiny mass keeps each sensor link through URDF->SDF conversion. -->
+  <link name="lidar_imu">
+    <xacro:box_inertial mass="0.001" x="0" y="0" z="0" sx="0.01" sy="0.01" sz="0.01"/>
+  </link>
+  <joint name="lidar_imu_joint" type="fixed">
+    <parent link="lidar_link"/>
+    <child link="lidar_imu"/>
+    <origin xyz="${limu['offset'][0]} ${limu['offset'][1]} ${limu['offset'][2]}"/>
+  </joint>
+  <xacro:if value="${limu['enabled']}">
+    <gazebo reference="lidar_imu">
+      <xacro:imu_sensor name="lidar_imu" frame="lidar_imu" topic="/truck/lidar_imu"
+                        rate="${limu['update_rate']}" gyro="${limu['gyro_noise_stddev']}"
+                        accel="${limu['accel_noise_stddev']}"/>
+    </gazebo>
+  </xacro:if>
+
+  <!-- Main IMU: Bosch BNO055 board on the chassis deck (IMU + magnetometer). -->
+  <xacro:property name="bm" value="${bno['mount']}"/>
+  <xacro:property name="bs" value="${bno['board_size']}"/>
+  <link name="${bno['frame_id']}">
+    <xacro:box_inertial mass="0.003" x="0" y="0" z="0" sx="${bs[0]}" sy="${bs[1]}" sz="${bs[2]}"/>
+    <visual>
+      <geometry><box size="${bs[0]} ${bs[1]} ${bs[2]}"/></geometry>
+      <material name="board_blue"><color rgba="0.1 0.3 0.8 1"/></material>
+    </visual>
+  </link>
+  <joint name="bno055_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="${bno['frame_id']}"/>
+    <origin xyz="${bm['x']} ${bm['y']} ${bm['z']}"
+            rpy="${radians(bm['roll_deg'])} ${radians(bm['pitch_deg'])} ${radians(bm['yaw_deg'])}"/>
+  </joint>
+  <gazebo reference="${bno['frame_id']}">
+    <xacro:imu_sensor name="bno055_imu" frame="${bno['frame_id']}" topic="/truck/bno055/imu"
+                      rate="${bno['update_rate']}" gyro="${bno['gyro_noise_stddev']}"
+                      accel="${bno['accel_noise_stddev']}"/>
+    <sensor type="magnetometer" name="bno055_mag">
+      <gz_frame_id>${bno['frame_id']}</gz_frame_id>
+      <topic>/truck/bno055/mag</topic>
+      <update_rate>${bno['update_rate']}</update_rate>
+      <always_on>1</always_on>
+      <magnetometer>
+        <x><xacro:noise stddev="${bno['mag_noise_stddev']}"/></x>
+        <y><xacro:noise stddev="${bno['mag_noise_stddev']}"/></y>
+        <z><xacro:noise stddev="${bno['mag_noise_stddev']}"/></z>
+      </magnetometer>
+    </sensor>
+  </gazebo>
+
+  <gazebo>
+    <!-- Rear-wheel drive + front Ackermann steering. Twist: linear.x m/s, angular.z rad/s. -->
+    <plugin filename="gz-sim-ackermann-steering-system" name="gz::sim::systems::AckermannSteering">
+      <left_joint>rear_left_wheel_joint</left_joint>
+      <right_joint>rear_right_wheel_joint</right_joint>
+      <left_steering_joint>front_left_steering_joint</left_steering_joint>
+      <right_steering_joint>front_right_steering_joint</right_steering_joint>
+      <kingpin_width>${track}</kingpin_width>
+      <steering_limit>${max_steer}</steering_limit>
+      <wheel_base>${wb}</wheel_base>
+      <wheel_separation>${track}</wheel_separation>
+      <wheel_radius>${r}</wheel_radius>
+      <steer_p_gain>${steer['p_gain']}</steer_p_gain>
+      <min_velocity>${-drive['max_reverse_speed']}</min_velocity>
+      <max_velocity>${drive['max_speed']}</max_velocity>
+      <min_acceleration>${-drive['max_acceleration']}</min_acceleration>
+      <max_acceleration>${drive['max_acceleration']}</max_acceleration>
+      <topic>/truck/cmd_vel</topic>
+      <odom_topic>/truck/odometry</odom_topic>
+      <tf_topic>/truck/tf</tf_topic>
+      <frame_id>odom</frame_id>
+      <child_frame_id>base_link</child_frame_id>
+      <odom_publish_frequency>${drive['odom_rate']}</odom_publish_frequency>
+    </plugin>
+    <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">
+      <topic>/truck/joint_states</topic>
+      <update_rate>${drive['odom_rate']}</update_rate>
+    </plugin>
+  </gazebo>
+</robot>

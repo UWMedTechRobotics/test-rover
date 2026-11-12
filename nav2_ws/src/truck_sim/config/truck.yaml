@@ -1,0 +1,111 @@
+# WPL D12 1:16 pickup with a roof-mounted Seyond Hummingbird D1R.
+# EVERY dimension, mass, mount and limit of the simulated truck lives in this file.
+# Edit it after measuring the real truck, then restart truck_run.sh (no rebuild needed with
+# --symlink-install). Units: metres, kilograms, seconds, degrees.
+#
+# Frame base_link: on the ground, directly below the centre of the rear axle.
+# +X forward, +Y left, +Z up (REP 103). All positions below are in base_link unless noted.
+
+body:
+  length: 0.21               # bumper to bumper
+  width: 0.115               # body width (wheels stick out further, see wheels.track_width)
+  height: 0.105              # ground to cab roof
+  rear_overhang: 0.010       # rear bumper behind the rear axle; front overhang = length - wheelbase - this
+  ground_clearance: 0.025    # ground to underside of the chassis
+  chassis_thickness: 0.030
+  cab_length: 0.080          # the cab is the front part of the body, the open bed is the rest
+  bed_wall_height: 0.025     # bed side walls / tailgate above the chassis top
+  bed_wall_thickness: 0.004
+  mass: 0.5                  # chassis, body shell, motor, servo and stock electronics
+  com_height: 0.045          # body centre of mass height; x is the body's middle
+
+wheels:
+  wheelbase: 0.19
+  track_width: 0.135         # wheel centre to wheel centre
+  radius: 0.027
+  width: 0.017
+  mass: 0.025                # each
+  friction: 1.0              # tyre/ground Coulomb coefficient (rubber on tarmac ~0.8-1.0)
+
+steering:
+  max_angle_deg: 30.0        # wheel angle limit (joint stop and controller limit)
+  knuckle_mass: 0.005        # each front steering knuckle
+  p_gain: 10.0               # AckermannSteering steering-joint position gain
+
+drive:                       # rear-wheel drive
+  max_speed: 1.0             # m/s forward
+  max_reverse_speed: 1.0     # m/s backward
+  max_acceleration: 1.0      # m/s^2, also used for braking
+  odom_rate: 50.0            # Hz, wheel odometry and odom->base_link TF
+
+payload:
+  # Total extra mass carried on top of body.mass, INCLUDING lidar.mass (LiDAR 0.22 kg +
+  # computer + battery). The LiDAR's share sits in the LiDAR box; the remainder
+  # (total_mass - lidar.mass) is an invisible point-like mass at `com`.
+  total_mass: 0.45
+  com: [0.16, 0.0, 0.115]    # on the cab roof, under/beside the LiDAR
+
+lidar:                       # Seyond Hummingbird D1R, solid-state, forward facing
+  # Optical centre in base_link. Default: centred over the cab, sitting flat on the roof
+  # (roof 0.105 m + half the sensor height 0.0185 m). Changing body.height does NOT move
+  # this automatically.
+  mount:
+    x: 0.16
+    y: 0.0
+    z: 0.1235
+    roll_deg: 0.0
+    pitch_deg: 0.0           # positive = tilted DOWN (REP 103 right-hand rule about +Y)
+    yaw_deg: 0.0
+  size: [0.045, 0.092, 0.037]  # depth (x), width (y), height (z) of the sensor box
+  mass: 0.22
+  update_rate: 10.0
+  horizontal_fov_deg: [-70.0, 70.0]
+  vertical_fov_deg: [-50.0, 50.0]
+  samples: [128, 96]           # default, downsampled for the laptop (horizontal, vertical)
+  samples_full_res: [255, 192] # real 0.55 deg x 0.52 deg resolution; launch with lidar_full_res:=true
+  range: [0.1, 30.0]           # min, max in metres
+  range_resolution: 0.01
+  noise_stddev: 0.01           # metres, gaussian range noise
+
+bno055:                      # main IMU: Bosch BNO055 9-axis with on-chip fusion
+  # Board centre in base_link: on the chassis deck, midway between the axles, level.
+  mount:
+    x: 0.095
+    y: 0.0
+    z: 0.057                 # chassis top (0.055) + half the board thickness
+    roll_deg: 0.0
+    pitch_deg: 0.0
+    yaw_deg: 0.0
+  board_size: [0.027, 0.020, 0.004]
+  # Defaults of the common ROS 2 driver (flynneva/bno055); change to match our real driver.
+  frame_id: bno055
+  imu_topic: /bno055/imu     # sensor_msgs/Imu with orientation (ENU, absolute heading)
+  mag_topic: /bno055/mag     # sensor_msgs/MagneticField, tesla
+  update_rate: 100.0
+  # Datasheet-derived: gyro 0.014 deg/s/sqrt(Hz), accel 150 ug/sqrt(Hz), mag resolution 0.3 uT.
+  gyro_noise_stddev: 0.0025  # rad/s
+  accel_noise_stddev: 0.015  # m/s^2
+  mag_noise_stddev: 4.0e-7   # tesla
+
+lidar_imu:                   # secondary IMU integrated in the D1R, a child of lidar_link
+  enabled: true              # false: no sensor or topic (the lidar_imu TF frame stays); launch lidar_imu:=false
+  offset: [0.0, 0.0, 0.0]    # position in lidar_link
+  topic: /lidar/imu
+  update_rate: 100.0
+  gyro_noise_stddev: 0.0009  # rad/s
+  accel_noise_stddev: 0.02   # m/s^2
+
+self_filter:
+  # Removes LiDAR returns from the truck itself before anything downstream sees /lidar/points.
+  # The crop box is checked in base_link (so it stays correct when the LiDAR is pitched).
+  # null = derived from the dimensions above: body + wheels (front wheels at full steering
+  # lock) + LiDAR box, grown by `margin` + 3 x lidar.noise_stddev.
+  enabled: true
+  margin: 0.01               # metres, on top of the noise allowance
+  box_min: null              # e.g. [-0.04, -0.09, -0.01]
+  box_max: null              # e.g. [ 0.23,  0.09,  0.15]
+
+spawn:
+  x: 0.0
+  y: 0.0
+  yaw_deg: 0.0
