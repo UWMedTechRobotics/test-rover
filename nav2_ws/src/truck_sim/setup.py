@@ -15,6 +15,7 @@ setup(
         (f'share/{NAME}/rviz', glob('rviz/*.rviz')),
         (f'share/{NAME}/urdf', glob('urdf/*.xacro')),
         (f'share/{NAME}/worlds', glob('worlds/*')),
+        (f'share/{NAME}/behavior_trees', glob('behavior_trees/*.xml')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -25,5 +26,14 @@ setup(
     tests_require=['pytest'],
     entry_points={'console_scripts': [
         'cloud_filter = truck_sim.cloud_filter:main',
+        'cmd_gate = truck_sim.cmd_gate:main',
+        'ground_truth_localization = truck_sim.ground_truth_localization:main',
+        'waypoints = truck_sim.waypoints:main',
+        'mission = truck_sim.mission:main',
+        'bno055_conditioner = truck_sim.bno055_conditioner:main',
+        'kiss_odometry = truck_sim.kiss_odometry:main',
+        'pose_error = truck_sim.pose_error:main',
+        'click_goal = truck_sim.click_goal:main',
+        'check_no_cheat = truck_sim.check_no_cheat:main',
     ]},
 )

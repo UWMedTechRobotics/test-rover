@@ -1,0 +1,3 @@
+# Featureless test: flat empty floor, nothing for the LiDAR to register against except the ground.
+# Use it to see how much localization:=sensors degrades (pose_error), e.g. teleop-drive a loop.
+obstacles: []

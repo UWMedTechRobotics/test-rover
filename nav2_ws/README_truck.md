@@ -1,196 +1,337 @@
-# RC truck simulation (step 1: manual driving + LiDAR)
+# RC truck simulation (manual driving, LiDAR, Nav2, sensor localization)
 
 A Gazebo Harmonic / ROS 2 Jazzy model of our WPL D12 1:16 pickup with the Seyond Hummingbird
-D1R on its cab roof, for testing LiDAR processing and (later) navigation before moving them to
-the boat. It follows the boat's layout: one headless server terminal, a separate Gazebo window on
-the Intel GPU, and the same LiDAR contract (`/lidar/points`, `sensor_msgs/PointCloud2`,
-`lidar_link`, best-effort sensor-data QoS). No Nav2 yet.
+D1R on its cab roof and a BNO055 IMU, for testing LiDAR processing and navigation before moving
+them to the boat. It follows the boat's layout: one headless server terminal, a separate Gazebo
+window on the Intel GPU, an arming gate, and the same LiDAR contract (`/lidar/points`,
+`sensor_msgs/PointCloud2`, `lidar_link`, best-effort sensor-data QoS). Simulation only.
 
-Package: `nav2_ws/src/truck_sim`. Scripts: `nav2_ws/truck_env.sh`, `truck_run.sh`, `truck_gui.sh`.
-VRX is not needed. **Never run the truck and the boat at the same time**: both publish `/clock`,
-`/tf` and `/lidar/points`. Check first with `pgrep -af "gz sim"`.
+> **Test status (2026-11-16).** Navigation now uses **only the LiDAR and the BNO055** by default
+> (see "How we avoid cheating"). With that, **navigation does not work yet**: in the one 2 m test
+> the LiDAR odometry (KISS-ICP) never registered any translation, so the truck thought it had not
+> moved and drove off (final localization error 6.0 m). Heading from the BNO055 was within 3 deg.
+> Manual driving, the sensors and the click-to-navigate plumbing work. The earlier passing Nav2
+> runs used the simulator's true pose and do not count. See `TRUCK_PROGRESS.md` (repository root).
 
-## Quick start
-
-Open four Ubuntu/WSL terminals. The first time only, build (in any terminal):
-
-```bash
-cd ~/mtr-lidar-starter
-source nav2_ws/truck_env.sh
-(cd nav2_ws && colcon build --base-paths src --symlink-install --packages-select truck_sim)
-```
-
-Then, in order:
-
-| Terminal | Paste | Wait for / do |
-|---|---|---|
-| 1. Simulation | `cd ~/mtr-lidar-starter && bash nav2_ws/truck_run.sh` | A line ending in `self-hits removed, ... published` (about 10 s) |
-| 2. Gazebo window | `cd ~/mtr-lidar-starter && bash nav2_ws/truck_gui.sh` | The truck among the cones and boxes |
-| 3. Driving | `cd ~/mtr-lidar-starter && source nav2_ws/truck_env.sh && ros2 run teleop_twist_keyboard teleop_twist_keyboard` | Click this terminal, press `i` to drive, `k` to stop |
-| 4. RViz | the command in [Terminal 4](#terminal-4-lidar-in-rviz) below | Coloured LiDAR points ahead of the truck |
-
-To stop: press `k` in the teleop terminal, close the Gazebo and RViz windows, then Ctrl+C
-Terminal 1. Each section below explains one terminal in more detail.
-
-## Check that it works
-
-In any spare terminal, while Terminal 1 is running:
-
-```bash
-cd ~/mtr-lidar-starter && source nav2_ws/truck_env.sh
-ros2 topic hz /lidar/points                      # about 10 Hz; Ctrl+C to stop
-ros2 topic echo --once --field header /lidar/points   # frame_id: lidar_link
-ros2 topic echo --once --field pose.pose.position /odom   # changes as you drive
-```
-
-Terminal 1 prints the self-filter statistics every 5 seconds. With the default 128 x 96 LiDAR
-expect about 12288 rays, 6000 returns and 550 self-hits removed per cloud.
+Package: `nav2_ws/src/truck_sim`. Scripts in `nav2_ws/`: `truck_env.sh`, `truck_run.sh` (manual
+driving), `truck_nav_run.sh` (with Nav2), `truck_gui.sh`, `truck_click_viewer.sh` (Gazebo window
+with the click-to-navigate panel), `truck_repeat_mission.sh`.
+VRX is not needed. **Never run the truck and the boat at the same time**, or two truck
+simulations: they publish the same `/clock`, `/tf` and `/lidar/points`. Check first with
+`pgrep -af "gz sim"`.
 
 ## Build (once, and after adding files)
 
 ```bash
 cd ~/mtr-lidar-starter
 source nav2_ws/truck_env.sh
-cd nav2_ws && colcon build --base-paths src --symlink-install --packages-select truck_sim && cd ..
+(cd nav2_ws && colcon build --base-paths src --symlink-install --packages-select truck_sim)
 source nav2_ws/truck_env.sh   # again, so the new package is found
 ```
 
-With `--symlink-install`, edits to the config, xacro, launch, RViz or Python files only need a
-restart of Terminal 1. Unit tests: `cd nav2_ws/src/truck_sim && python3 -m pytest test`.
+With `--symlink-install`, edits to configs, xacro, launch, RViz or Python files only need a
+restart. Unit tests (no simulation needed): `cd nav2_ws/src/truck_sim && python3 -m pytest test`.
 
-## Terminal 1: simulation (headless)
+### Install KISS-ICP (required: the default localization uses it)
+
+KISS-ICP is not packaged in apt for Jazzy. Install it into a git-ignored folder, which leaves the
+system Python untouched (`--no-deps` keeps the system numpy that ROS uses):
 
 ```bash
 cd ~/mtr-lidar-starter
-bash nav2_ws/truck_run.sh
+python3 -m pip install --target nav2_ws/.deps/truck_python --no-deps kiss-icp==1.3.0 \
+  "pydantic>=2" pydantic-core annotated-types typing-inspection typing-extensions \
+  pydantic-settings python-dotenv pyquaternion natsort tqdm typer click shellingham
 ```
 
-Wait for a line like
-`lidar_self_filter: 25 clouds; per cloud: 12288 rays, 6082 returns, 560 self-hits removed, ...`.
-Ctrl+C stops everything. A final `gz ... process has died [... exit code -11]` during that
-shutdown is Gazebo's rendering teardown and can be ignored.
+`truck_env.sh` adds that folder to `PYTHONPATH`. To undo: `rm -rf nav2_ws/.deps/truck_python`.
 
-Options (combine freely):
+## A. Manual driving (tested)
+
+| Terminal | Paste | Wait for / do |
+|---|---|---|
+| 1. Simulation | `cd ~/mtr-lidar-starter && bash nav2_ws/truck_run.sh` | A line ending in `self-hits removed, ... published` (about 10 s) |
+| 2. Gazebo window | `cd ~/mtr-lidar-starter && bash nav2_ws/truck_gui.sh` | The truck among the cones and boxes |
+| 3. Driving | `cd ~/mtr-lidar-starter && source nav2_ws/truck_env.sh && ros2 run teleop_twist_keyboard teleop_twist_keyboard` | Click this terminal, press `i` to drive, `k` to stop |
+| 4. RViz | `cd ~/mtr-lidar-starter && source nav2_ws/truck_env.sh && GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA rviz2 -d nav2_ws/src/truck_sim/rviz/truck.rviz --ros-args -p use_sim_time:=true` | Coloured LiDAR points ahead of the truck |
+
+To stop: press `k` in the teleop terminal, close the Gazebo and RViz windows, then Ctrl+C
+Terminal 1. A final `gz ... process has died [... exit code -11]` during shutdown is Gazebo's
+rendering teardown and can be ignored.
+
+Teleop keys: `i` forward, `,` reverse, `u`/`o` forward-left/right, `m`/`.` reverse while
+steering, `j`/`l` steer without moving, **`k` stop**. The truck keeps the last command until you
+press another key. Speed is capped at 1.0 m/s in manual driving. The tightest turn is a 0.38 m
+radius, so a turn rate above speed / 0.38 makes no difference.
+
+`truck_run.sh` (and `truck_nav_run.sh`) options, combine freely:
 
 | Option | Effect |
 |---|---|
+| `localization:=ground_truth` | **Cheating baseline**: drive on the simulator's true pose instead of KISS-ICP + BNO055 (default `sensors`). Comparison only; `check_no_cheat` fails in this mode |
 | `lidar_full_res:=true` | 255 x 192 samples (real D1R resolution) instead of 128 x 96 |
 | `payload_mass:=0.8` | Total payload in kg, **including** the 0.22 kg LiDAR |
 | `lidar_pitch_deg:=10` | Tilt the LiDAR down 10 degrees (negative = up) |
 | `lidar_imu:=false` | Disable the D1R's built-in IMU (`/lidar/imu`) |
 | `obstacles:=false` | Empty ground plane |
+| `world_config:=/path/world.yaml` | Another obstacle course (see `config/world_*.yaml`) |
 | `rviz:=true` | Also open RViz from this terminal |
-| `config:=/path/truck.yaml` | Use another truck config |
+| `config:=/path/truck.yaml` | Another truck config |
 
-## Terminal 2: Gazebo window (optional)
+## B. Navigation with Nav2 (sensors only; NOT working yet)
 
-```bash
-cd ~/mtr-lidar-starter
-bash nav2_ws/truck_gui.sh
-```
+| Terminal | Paste | Wait for / do |
+|---|---|---|
+| 1. Simulation + Nav2 | `cd ~/mtr-lidar-starter && bash nav2_ws/truck_nav_run.sh` | `Managed nodes are active` (about 10 s) |
+| 2. Gazebo window (optional) | `cd ~/mtr-lidar-starter && bash nav2_ws/truck_click_viewer.sh` | The truck and the Truck navigation panel (see E) |
+| 3. RViz | `cd ~/mtr-lidar-starter && source nav2_ws/truck_env.sh && GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA rviz2 -d nav2_ws/src/truck_sim/rviz/navigation.rviz --ros-args -p use_sim_time:=true` | Map, costmaps, truck |
+| 4. Commands | `cd ~/mtr-lidar-starter && source nav2_ws/truck_env.sh` | then the commands below |
 
-This attaches to the running server and starts no physics. Like the boat's Terminal 4, it uses the
-Intel GPU for the window only; the server keeps NVIDIA for the GPU LiDAR. The camera starts
-behind the truck; right-click the truck and choose **Follow** to track it. If the window is
-unstable, add `--render-engine ogre`.
-
-## Terminal 3: drive with the keyboard
+The truck starts **DISARMED**. In Terminal 4, arm it, then send goals:
 
 ```bash
-cd ~/mtr-lidar-starter
-source nav2_ws/truck_env.sh
-ros2 run teleop_twist_keyboard teleop_twist_keyboard
+ros2 service call /nav/arm std_srvs/srv/SetBool '{data: true}'   # expect success=True, 'armed'
+ros2 run truck_sim waypoints '[[2.0, 0.0, 0.0]]'                  # one goal: x, y metres, yaw radians
+ros2 run truck_sim waypoints '[[1.3, 0.1, 0.0], [2.5, -0.15, 0.0], [3.9, 0.0, 0.0]]'
+ros2 service call /nav/arm std_srvs/srv/SetBool '{data: false}'  # disarm when done
 ```
 
-Keep this terminal focused. `i` forward, `,` reverse, `u`/`o` forward-left/right, `m`/`.`
-reverse while steering, `j`/`l` steer without moving, **`k` stop**. The truck keeps the last
-command until you press another key. Teleop starts at 0.5 m/s and 1.0 rad/s; `w`/`x` change
-speed, `e`/`c` change turn rate. Speed is capped at 1.0 m/s. The tightest turn is a 0.38 m radius
-(30 degree wheel lock), so turn rate above speed / 0.38 makes no difference.
+Or use **Nav2 Goal** in the RViz toolbar (click, drag for heading), or click in Gazebo (E).
+Coordinates are the `map` frame = the truck's start pose: (0, 0) facing +X; +Y is left. With the
+default spawn this equals the Gazebo world frame. Goals must be inside the planning area
+(`config/planning_area.yaml`: x -2 to 6, y -2.5 to 2.5 m). `status=4 ... error_code=0` means success. Ctrl+C on `waypoints`
+cancels. Arming fails with `waiting for three fresh clouds...` for the first few seconds;
+retry.
 
-## Terminal 4: LiDAR in RViz
+**Scored runs.** `mission` sends the same goals and scores them against ground truth: time, how
+close it got to each waypoint, the smallest truck-to-obstacle gap (0 = collision) and, with
+`--estimate-topic`, the localization error. It arms first with `--arm` and disarms at the end:
 
 ```bash
-cd ~/mtr-lidar-starter
-source nav2_ws/truck_env.sh
-GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA \
-  rviz2 -d nav2_ws/src/truck_sim/rviz/truck.rviz --ros-args -p use_sim_time:=true
+ros2 run truck_sim mission '[[2.0, 0.0, 0.0]]' --arm
+ros2 run truck_sim mission --file install/truck_sim/share/truck_sim/config/mission_course.yaml --arm
 ```
 
-The saved view follows the truck from behind and shows the truck model, TF axes, labelled axes
-for both IMU frames (`bno055` on the chassis, `lidar_imu` in the LiDAR), the raw cloud
-(`/lidar/points_raw`, small red points) and the filtered cloud (`/lidar/points`, coloured by
-height). Red points without coloured ones on top are what the self-filter removed: the cab roof
-and the front wheels. Untick the raw display to see only what downstream code receives.
+Run these from `nav2_ws/` for the `--file` path, or give the full path.
+
+**Avoidance test world** (one box on the straight line to the goal):
+
+```bash
+# Terminal 1
+bash nav2_ws/truck_nav_run.sh world_config:=$HOME/mtr-lidar-starter/nav2_ws/src/truck_sim/config/world_box_test.yaml
+# Terminal 4
+ros2 run truck_sim mission '[[2.4, 0.0, 0.0]]' --arm \
+  --world-config ~/mtr-lidar-starter/nav2_ws/src/truck_sim/config/world_box_test.yaml
+```
+
+Check `max_abs_y_m` (it must leave the centre line by more than 0.226 m to clear the box) and
+`min_clearance_m` in the output.
+
+### How navigation is set up
+
+- **Localization:** LiDAR odometry (KISS-ICP) + BNO055 in an EKF, see C. `map -> odom` is a
+  static identity. (`localization:=ground_truth` is the cheating comparison baseline.)
+- **Map:** a bounded free-space map (chosen over a rolling window because it is simpler and gives
+  a fixed planning area): the operator's planning area from `config/planning_area.yaml`, with an
+  occupied border and no obstacles. It is **not** read from the world file. Obstacles come only
+  from the LiDAR.
+- **Costmaps:** a 3D VoxelLayer on `/lidar/points`. Marking uses returns 0.04-0.6 m above the
+  floor (floor noise near the truck reaches 2.7 cm). Clearing uses rays, including rays to the
+  floor, so free space is cleared only where the forward-only D1R actually looks. Obstacles
+  behind or beside the truck are never cleared. In 3D, a ray passing *over* a low box does not erase
+  it. Local costmap: 3 x 3 m rolling, 5 cm cells. Global costmap: the planning area, 5 cm cells. Inflation
+  radius 0.30 m (just over the footprint's 0.24 m circumscribed radius), cost scaling 10.
+- **Planner:** Smac Hybrid-A*, DUBIN (forward only), minimum turning radius 0.40 m. The geometric
+  radius is L / tan(30 deg) = 0.19 / 0.577 = 0.33 m, but Gazebo's AckermannSteering clamps
+  commands to L / sin(30 deg) = 0.38 m, plus 5 % margin.
+- **Controller:** Regulated Pure Pursuit, 0.3 m/s, no reversing, no rotate-in-place.
+- **Safety gate** (`cmd_gate`, adapted from the boat's thrust adapter): Nav2 publishes
+  `/nav/cmd_vel`; only the gate drives `/cmd_vel`. It starts disarmed, and `/nav/arm` needs fresh
+  pose and LiDAR plus three good clouds and one second of stable inputs. Stale pose (0.5 s) or
+  LiDAR (1.0 s) **latches disarmed**. Command loss (0.5 s) or a real return inside the footprint
+  swept over the stopping distance stops the truck. It caps speed at 0.3 m/s and limits curvature
+  to 1 / 0.40 m. Status: `ros2 topic echo /nav/safety_status`. While disarmed the gate is silent,
+  so keyboard teleop still works. **Do not teleop while armed**: both would drive `/cmd_vel`.
+- All values are in `config/nav2.yaml` (Nav2 + gate), with comments.
+
+## C. Sensor-based localization (the default; NOT working yet)
+
+Used by default by `truck_nav_run.sh` and `truck_run.sh`.
+
+**Known problem:** in the 2026-11-16 test, `/lidar_odom` stayed at (0.06, 0.02) m while the truck
+drove 6 m. Suspected (not verified): the flat floor dominates the cloud and constrains only
+height, roll and pitch, so ICP finds no x/y motion against the few small obstacles. Next things
+to try: drop floor points before registration, and check KISS-ICP's adaptive threshold at 10 Hz.
+
+- **LiDAR odometry: KISS-ICP.** It registers the full 3D cloud, with no field-of-view assumption, so
+  it suits a forward-only solid-state LiDAR. The floor constrains height, roll and pitch.
+  Rejected: `pointcloud_to_laserscan` + slam_toolbox, because a 140 deg 2D slice of a sparse course
+  gives scan matching little to work with, slam_toolbox needs odometry as input rather than
+  providing it, and `pointcloud_to_laserscan` needs `sudo apt install`. Also rejected: rtabmap ICP
+  odometry (not installed, heavy). KISS-ICP is not in apt; see the install step above.
+  Node: `kiss_odometry` -> `/lidar_odom` (no TF). Settings: `config/kiss_icp.yaml`.
+- **Fusion:** robot_localization EKF (`config/ekf.yaml`) fuses KISS-ICP x, y with the BNO055's
+  heading and yaw rate. It publishes `odom -> base_link` and `/odometry/filtered`.
+  `map -> odom` is a static identity (no SLAM). Wheel odometry is not fused, because the real
+  truck has no wheel encoders.
+- **BNO055 errors** (`bno055_conditioner`, values in `truck.yaml`): gyro zero-rate offset (0.3
+  deg/s std, per run) plus slow bias drift; fused-heading error (1 deg offset + 1.5 deg slow
+  wander + 0.2 deg white); magnetometer hard-iron offset and noise; covariances filled in.
+- **Ground truth** is only for measuring, on `/ground_truth/odom` (see "How we avoid cheating").
+- **Measure the error** while driving (teleop or Nav2), Ctrl+C to finish:
+
+  ```bash
+  ros2 run truck_sim pose_error                     # /odometry/filtered vs /ground_truth/odom
+  ros2 run truck_sim pose_error --estimate /lidar_odom   # KISS-ICP alone
+  ```
+
+  It reports the mean, max and final position error, the final error as a % of the distance
+  driven, and the heading error.
+- **Featureless test:** `world_config:=.../config/world_featureless.yaml` (an empty floor).
+
+## D. Repeated missions
+
+```bash
+bash nav2_ws/truck_repeat_mission.sh 5                    # course, sensors localization, 5 runs
+LOCALIZATION=ground_truth bash nav2_ws/truck_repeat_mission.sh 5   # cheating baseline, comparison only
+bash nav2_ws/truck_repeat_mission.sh 3 '[[2.0, 0.0, 0.0]]'
+```
+
+Each run starts a fresh headless simulation, arms, runs `mission`, and stops it. It prints a table
+(success, time, closest approach, collision, worst waypoint miss, localization error).
+Results go to `nav2_ws/truck_results/<time>/`. The course is `config/mission_course.yaml`
+(5 waypoints, **never driven yet**). Stop any other simulation first; the script refuses to start
+if one is running.
+
+## E. Click to navigate in Gazebo
+
+The **Truck navigation** panel in the Gazebo window sends floor clicks to Nav2 (adapted from the
+boat's version). The bridge node (`click_goal`) starts automatically with `truck_nav_run.sh`
+(`click_goal:=false` turns it off).
+
+| Terminal | Paste | Wait for / do |
+|---|---|---|
+| 1. Simulation + Nav2 | `cd ~/mtr-lidar-starter && bash nav2_ws/truck_nav_run.sh` | `Managed nodes are active` |
+| 2. Gazebo window | `cd ~/mtr-lidar-starter && bash nav2_ws/truck_click_viewer.sh` | Builds the plugin (first time ~30 s), opens the window on the Intel GPU |
+
+1. In the **Truck navigation** panel (right-hand dock; scroll the dock if hidden), switch on
+   **Click to navigate**. No arming command is needed: each click arms.
+2. Left-click the floor. Dragging still moves the camera; only a click without movement counts.
+3. Read the status line: the destination, `Driving to ... m to go`, then `SUCCESS` or
+   `FAILED ... (why)`. Rejected clicks say why. Arrival and failure disarm the truck.
+4. A new click cancels the current goal and replaces it. **Stop truck** cancels and disarms.
+
+How it works: the plugin intersects the camera ray with the ground plane z = 0 and publishes the
+world point. The bridge converts it to `map` with the start pose from `truck.yaml` (`spawn`),
+the same convention localization uses. It rejects clicks outside the global costmap (the planning
+area), on unknown cells, or with a lethal/inscribed cell within 0.08 m in Nav2's **LiDAR global
+costmap** (`/global_costmap/costmap`). It never reads the world file. Its truck pose for the goal
+heading comes from TF `map -> base_link` (the EKF). An obstacle the LiDAR has not seen yet is not
+rejected; Nav2 then plans around it once seen, or fails.
+Do not send waypoint, mission or RViz goals at the same time as click goals.
+
+Build needs: `ros-jazzy-gz-gui-vendor`, `ros-jazzy-gz-rendering-vendor`,
+`ros-jazzy-gz-transport-vendor`, `qtdeclarative5-dev`, `cmake`, `g++`. Plugin source:
+`nav2_ws/truck_click_goal/` (build log in its `build/build.log`).
+
+## How we avoid cheating
+
+The real truck has only the D1R LiDAR (`/lidar/points`) and the BNO055 (`/bno055/imu`): no GNSS
+(indoors), no wheel encoders. The simulator's knowledge must never reach localization, Nav2, the
+costmaps, the click bridge or the safety gate.
+
+| Simulator-only data | Status |
+|---|---|
+| True pose `/ground_truth/odom` | Bridged for **measurement only** (`pose_error`, `mission` scores). No navigation node subscribes. |
+| Ground-truth TF (`ground_truth_localization`) | Not started by default; only with `localization:=ground_truth` (labelled cheating). |
+| Gazebo wheel odometry (`/truck/odometry`) | Not bridged at all (there is no `/wheel/odom` or `/odom`). |
+| Gazebo TF (`/truck/tf`) | Not bridged. |
+| Obstacle positions / world file | Used only to build the Gazebo world and by `mission` for clearance scoring. The navigation map comes from `planning_area.yaml`. |
+| Click positions | The user's input, converted with the declared start pose; obstacles checked in the LiDAR costmap. |
+
+Sensors are simulated from Gazebo (that is their job): the LiDAR with range noise and a
+self-filter, the BNO055 with the error model in `bno055_conditioner`.
+
+Checks:
+
+```bash
+cd nav2_ws/src/truck_sim && python3 -m pytest test/test_no_cheating.py   # static: configs, launch defaults, node sources
+ros2 run truck_sim check_no_cheat                                        # live: while truck_nav_run.sh runs
+```
+
+`check_no_cheat` inspects the running ROS graph. It fails if any node except the measurement
+tools (`pose_error`, `truck_mission`) and the bridge subscribes to a ground-truth, Gazebo pose,
+`/odom` or `/wheel/odom` topic, if anything except the EKF and `robot_state_publisher` publishes
+`/tf` (static TF publishers allowed on `/tf_static`), or if a required sensor-only node is missing.
 
 ## Interfaces
 
 | Topic | Type | Frame | Rate |
 |---|---|---|---|
-| `/cmd_vel` (input) | `geometry_msgs/Twist`: linear.x m/s, angular.z rad/s | | |
+| `/cmd_vel` (truck input) | `geometry_msgs/Twist`: linear.x m/s, angular.z rad/s | | |
+| `/nav/cmd_vel` | Nav2 output, into the gate | | 10 Hz |
+| `/nav/arm` (service), `/nav/safety_status` | `std_srvs/SetBool`, JSON string | | 20 Hz |
 | `/lidar/points` | `PointCloud2`, self-filtered, best effort | `lidar_link` | 10 Hz |
 | `/lidar/points_raw` | `PointCloud2`, straight from Gazebo, best effort | `lidar_link` | 10 Hz |
-| `/bno055/imu` | `Imu` from the main BNO055, **with orientation**, best effort | `bno055` | 100 Hz |
-| `/bno055/mag` | `MagneticField` from the BNO055, tesla, best effort | `bno055` | 100 Hz |
-| `/lidar/imu` | `Imu` from the D1R's integrated IMU (optional), best effort | `lidar_imu` | 100 Hz |
-| `/odom` | `Odometry`, from the wheels (drifts, especially in tight turns) | `odom` -> `base_link` | 50 Hz |
-| `/tf`, `/tf_static` | odom -> base_link -> wheels, bno055, lidar_link -> lidar_imu | | |
-| `/joint_states`, `/robot_description`, `/clock` | | | |
+| `/bno055/imu` | `Imu`, with orientation and covariances, BNO055 error model | `bno055` | 100 Hz |
+| `/bno055/mag` | `MagneticField`, tesla, with hard-iron offset | `bno055` | 100 Hz |
+| `/lidar/imu` | `Imu` from the D1R's integrated IMU (optional) | `lidar_imu` | 100 Hz |
+| `/ground_truth/odom` | `Odometry`, true pose (simulation only) | `map` -> `base_link` | 50 Hz |
+| `/lidar_odom` | `Odometry`, KISS-ICP | `odom` -> `base_link` | 10 Hz |
+| `/odometry/filtered` | `Odometry`, EKF; the pose Nav2 and the gate use | `odom` -> `base_link` | ~20 Hz |
+| gz `/truck_nav/click_goal/{world,stop,status}` | Gazebo transport: `Vector3d` click, `Boolean` stop, `StringMsg` status | world | |
+| `/tf`, `/tf_static` | map -> odom -> base_link -> wheels, bno055, lidar_link -> lidar_imu | | |
 
 `base_link` is on the ground directly below the centre of the rear axle (+X forward, +Y left,
-+Z up). `lidar_link` is the optical centre, 0.1235 m above the ground by default. `bno055` is the
-board on the chassis deck midway between the axles (0.095, 0, 0.057). Both IMUs report
-orientation in ENU (yaw 0 = the truck's spawn heading along world +X) and acceleration
-including gravity (+9.81 m/s² on z at rest), like the real sensors. The BNO055 topics and frame
-name default to those of the common ROS 2 `bno055` driver; set `bno055.imu_topic`, `mag_topic`
-and `frame_id` to match ours. Fields in both
-clouds: x, y, z, intensity, ring. `/lidar/points` contains only real returns (no-return rays
-are dropped) and is unorganised (height 1).
++Z up). `lidar_link` is the optical centre, 0.1235 m above the ground. `bno055` is on the chassis
+deck at (0.095, 0, 0.057). Both IMUs report ENU orientation (yaw 0 = spawn heading) and
+acceleration including gravity. The BNO055 topic and frame names default to those of the common
+ROS 2 `bno055` driver; set `bno055.imu_topic`, `mag_topic` and `frame_id` to match ours.
+`/lidar/points` contains only real returns and is unorganised.
 
-## Changing the truck
+## Configuration files (`nav2_ws/src/truck_sim/config/`)
 
-**Everything** lives in `nav2_ws/src/truck_sim/config/truck.yaml`: body size, wheelbase, track,
-wheel size and grip, masses, payload mass and centre of mass, steering limit, speed and
-acceleration limits, LiDAR mount position and tilt, field of view, samples, range and noise,
-BNO055 mount, topics, frame, rate and noise, the LiDAR IMU switch, offset, topic, rate and noise,
-the self-filter box, and the spawn pose. Obstacles are in `config/world.yaml`.
-After a change, restart Terminal 1; the launch prints the LiDAR resolution and payload it used.
+| File | Contents |
+|---|---|
+| `truck.yaml` | Every dimension, mass, mount, limit; LiDAR; BNO055 and its error model; self-filter |
+| `world.yaml` | Obstacle course (simulator only; navigation never reads it) |
+| `planning_area.yaml` | Planning area / geofence for the navigation map, in the map frame |
+| `world_box_test.yaml`, `world_featureless.yaml` | Avoidance and featureless test worlds |
+| `nav2.yaml` | Planner, controller, costmaps, safety gate (untuned starting values) |
+| `ekf.yaml`, `kiss_icp.yaml` | Sensor localization (untuned) |
+| `mission_course.yaml` | 5-waypoint weaving course |
 
-Self-filter: each point is transformed into `base_link` using the configured mount, so a tilted
-LiDAR is handled. Points inside a box around the truck are removed. By default the box is built
-from the body, the wheels at full steering lock and the LiDAR, enlarged by `self_filter.margin`
-plus 3 x `lidar.noise_stddev` (currently x -0.067 to 0.257, y +/-0.128, z -0.04 to 0.182 m). It
-is printed at startup. Set `box_min`/`box_max` to override it. If you move the LiDAR,
-also check `lidar.mount.z`: it does not follow `body.height` automatically.
+Self-filter: points inside a box around the truck (in `base_link`, so a tilted LiDAR is handled)
+are removed. The box is the body, the wheels at full lock and the LiDAR, plus `margin` and
+3 x the range noise: x -0.067 to 0.257, y +/-0.128, z -0.04 to 0.182 m.
 
 ## Troubleshooting
 
 | Symptom | Likely cause and fix |
 |---|---|
-| `Package 'truck_sim' not found` | Build first, then `source nav2_ws/truck_env.sh` in that terminal. |
-| No points in RViz, or `ros2 topic hz` shows nothing | Terminal 1 is not running, or that terminal skipped `source nav2_ws/truck_env.sh`. In RViz, the displays must stay on Best Effort. |
-| Times jump, two trucks, odd point counts | Two simulations are running, or the boat is running. Stop everything and check `pgrep -af "gz sim"`, then `pkill -f "gz sim"` if needed. |
-| Truck does not move | Click the teleop terminal first. Check `ros2 topic echo /cmd_vel`. `j`/`l` only turn the wheels; use `u`/`o` to drive while turning. |
-| Truck keeps driving | Teleop repeats the last key. Press `k`. |
-| Gazebo window black or crashing | Try `bash nav2_ws/truck_gui.sh --render-engine ogre`, or skip it and use RViz. |
-| A config edit has no effect | Restart Terminal 1. Rebuild only after adding new files. |
+| `Package 'truck_sim' not found` | Build, then `source nav2_ws/truck_env.sh` in that terminal. |
+| No points in RViz / `ros2 topic hz` silent | The simulation is not running, or the terminal skipped `source nav2_ws/truck_env.sh`. PointCloud2 displays must be Best Effort. |
+| Times jump, odd point counts | Two simulations are running. Stop everything, check `pgrep -af "gz sim"`, `pkill -f "gz sim"` if needed. |
+| `/nav/arm` says `waiting for three fresh clouds...` | Just started; wait a few seconds and retry. |
+| `/nav/arm` says `stale_pose` / `stale_lidar`, or the truck disarms itself | An input stopped. `ros2 topic echo /nav/safety_status` shows details. Fix it, then arm again. |
+| Goal accepted but the truck does not move | Not armed, or the gate is stopping it: check `reason` in `/nav/safety_status` (`obstacle_stop`, `command_timeout`). |
+| `RegulatedPurePursuitController detected collision ahead!` | The controller's collision check aborted (seen in the 3-waypoint test). See TRUCK_PROGRESS.md. |
+| `kiss_icp is not importable` | Run the KISS-ICP install above. |
+| Truck does not move with teleop | Click the teleop terminal. If Nav2 is running and armed, disarm first. |
 
 ## Known limits
 
-- **Drive is velocity-controlled.** Gazebo's AckermannSteering sets the rear wheel speeds
-  directly, so motor torque, battery voltage and gearing are not modelled. A heavier payload changes
-  weight transfer, grip, body roll and tipping in turns, but not straight-line acceleration
-  (that is `drive.max_acceleration`).
-- No command timeout: the truck keeps its last `/cmd_vel` if the teleop is closed mid-drive.
-  Press `k` before closing it. A safety gate like the boat's comes with navigation (step 2).
-- The LiDAR is ideal apart from gaussian range noise: no beam divergence, no multi-return
-  behaviour, no motion distortion, and anything closer than 0.1 m is invisible, including the
-  sensor's own housing.
-- The ground is a perfectly flat, uniform-grip plane.
-- IMU orientation is Gazebo's true orientation: no fusion error, heading drift, magnetic
-  disturbance from the motor, or calibration phase. Its covariance is published as zeros, and so
-  is the magnetometer's. Gyro and accelerometer have gaussian noise with matching covariances,
-  but no bias. The magnetic field is Gazebo's default (48.6 µT), not our location's, and the
-  reported heading is relative to world +X, not to magnetic north.
-- Dimensions are the spec values; the wheels (0.152 m across their outer faces) are wider than
-  the 0.115 m body. Replace them with measurements of the real truck.
+- **Navigation is largely untested and untuned** (see the status box at the top).
+- **Drive is velocity-controlled.** AckermannSteering sets wheel speeds directly; motor torque and
+  battery are not modelled. Payload mass changes weight transfer, grip and tipping, not
+  straight-line acceleration.
+- In manual mode (`truck_run.sh`) there is no command timeout: press `k` before closing teleop.
+- The LiDAR is ideal apart from gaussian range noise: no beam divergence, no multi-return, no
+  motion distortion, and anything closer than 0.1 m is invisible.
+- The ground is perfectly flat with uniform grip. The magnetic field is Gazebo's default
+  (48.6 µT), and heading 0 is world +X, not magnetic north.
+- Sensor localization's `map` is the start pose, because `map -> odom` is identity and odometry
+  starts at the spawn pose. Clicks in Gazebo are converted with the spawn pose in `truck.yaml`, so
+  a different spawn must be set there (not only on the command line) for clicks to land right.
+- Dimensions are the spec values; the wheels (0.152 m across) are wider than the 0.115 m body.
+  Replace them with measurements of the real truck.

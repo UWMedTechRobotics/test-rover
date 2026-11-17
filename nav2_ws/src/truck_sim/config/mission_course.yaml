@@ -1,0 +1,14 @@
+# Weaving course through config/world.yaml, in map metres: [x, y, yaw_radians].
+# NOT YET DRIVEN: check each waypoint is reachable before trusting results. Waypoint 1 is the
+# one Phase A test reached; the controller aborted on the way to the next (see TRUCK_PROGRESS.md).
+#   1 between box_small (0.9, 0.35) and cone_low (1.3, -0.30)
+#   2 right of box_long (1.9, 0.15), above cone_mid (2.5, -0.55)
+#   3 left of cone_tall (3.4, -0.35), right of box_big (3.1, 0.55)
+#   4 beyond the obstacles
+#   5 turn up to the left
+waypoints:
+  - [1.3, 0.1, 0.0]
+  - [2.5, -0.15, 0.0]
+  - [3.3, 0.05, 0.0]
+  - [4.0, 0.0, 0.0]
+  - [4.5, 0.7, 1.2]

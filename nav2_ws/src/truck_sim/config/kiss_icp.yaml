@@ -1,0 +1,14 @@
+# KISS-ICP LiDAR odometry (truck_sim/kiss_odometry.py), localization:=sensors. UNTUNED starting values.
+# KISS-ICP's own defaults target 100 m car LiDARs (voxel = max_range / 100 = 0.3 m); the truck works
+# among 0.1-0.4 m objects a few metres away, so the map voxel is much finer here.
+kiss_odometry:
+  ros__parameters:
+    input_topic: /lidar/points          # self-filtered cloud, lidar_link
+    output_topic: /lidar_odom           # nav_msgs/Odometry odom -> base_link (no TF; the EKF owns TF)
+    max_range: 10.0                     # m; returns beyond this are ignored for registration
+    min_range: 0.1
+    voxel_size: 0.05                    # m, local map voxel
+    max_points_per_voxel: 20
+    initial_threshold: 0.5              # m, initial ICP correspondence distance
+    min_motion_threshold: 0.02          # m, motion below this does not adapt the threshold
+    pose_covariance_xy_yaw: [1.0e-4, 1.0e-4, 4.0e-4]   # variances for x, y (m^2) and yaw (rad^2)

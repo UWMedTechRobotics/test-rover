@@ -34,15 +34,21 @@ def _bridge(ros, gz, ros_type, gz_type):
             'gz_type_name': gz_type, 'direction': 'GZ_TO_ROS', 'qos_profile': 'SENSOR_DATA'}
 
 
+LOCALIZATION_MODES = ('ground_truth', 'sensors')
+BNO055_SIM_IMU = '/bno055/imu_sim'
+BNO055_SIM_MAG = '/bno055/mag_sim'
+
+
 def bridge_entries(cfg, static_entries):
     """Static bridge entries plus the IMU/magnetometer ones, whose ROS topics come from cfg.
 
     Gazebo topic names must match urdf/truck.urdf.xacro.
     """
-    bno = cfg['bno055']
+    # The BNO055 goes to internal *_sim topics; bno055_conditioner adds its error model and
+    # publishes bno055.imu_topic / mag_topic.
     entries = list(static_entries) + [
-        _bridge(bno['imu_topic'], '/truck/bno055/imu', 'sensor_msgs/msg/Imu', 'gz.msgs.IMU'),
-        _bridge(bno['mag_topic'], '/truck/bno055/mag', 'sensor_msgs/msg/MagneticField',
+        _bridge(BNO055_SIM_IMU, '/truck/bno055/imu', 'sensor_msgs/msg/Imu', 'gz.msgs.IMU'),
+        _bridge(BNO055_SIM_MAG, '/truck/bno055/mag', 'sensor_msgs/msg/MagneticField',
                 'gz.msgs.Magnetometer'),
     ]
     if cfg['lidar_imu']['enabled']:

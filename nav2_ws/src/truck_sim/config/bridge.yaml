@@ -18,15 +18,14 @@
   qos_profile: SENSOR_DATA
 # The IMU and magnetometer entries are added by the launch (config_tools.bridge_entries) so
 # their ROS topics follow truck.yaml.
-- ros_topic_name: /odom
-  gz_topic_name: /truck/odometry
+# Gazebo's Ackermann wheel odometry (/truck/odometry) is deliberately NOT bridged: the real
+# WPL D12 has no wheel encoders.
+# Simulation ground truth (frame map -> base_link). MEASUREMENT ONLY (pose_error, mission);
+# check_no_cheat fails if a navigation node subscribes to it.
+- ros_topic_name: /ground_truth/odom
+  gz_topic_name: /truck/ground_truth/odometry
   ros_type_name: nav_msgs/msg/Odometry
   gz_type_name: gz.msgs.Odometry
-  direction: GZ_TO_ROS
-- ros_topic_name: /tf
-  gz_topic_name: /truck/tf
-  ros_type_name: tf2_msgs/msg/TFMessage
-  gz_type_name: gz.msgs.Pose_V
   direction: GZ_TO_ROS
 - ros_topic_name: /joint_states
   gz_topic_name: /truck/joint_states

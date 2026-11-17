@@ -1,0 +1,7 @@
+# Planning area (geofence) for Nav2's global costmap, in the MAP frame (= the truck's start pose:
+# +X forward, +Y left). This is what an operator would tape out on the floor before a run. It is
+# deliberately NOT read from the simulated world file: the map holds no obstacles, only an
+# occupied 1-cell border; every obstacle comes from the LiDAR. Goals must lie inside it.
+x: [-2.0, 6.0]
+y: [-2.5, 2.5]
+resolution: 0.05

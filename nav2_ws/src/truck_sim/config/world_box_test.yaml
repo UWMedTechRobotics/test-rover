@@ -1,0 +1,4 @@
+# Avoidance test: one box squarely on the straight line from the start (0, 0) to the goal (2.4, 0).
+# The truck must drive around it; a straight path collides.
+obstacles:
+  - {name: blocking_box, type: box, x: 1.2, y: 0.0, yaw_deg: 0, size: [0.30, 0.30, 0.20], color: [0.2, 0.4, 0.8]}

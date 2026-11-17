@@ -1,0 +1,48 @@
+# robot_localization EKF for localization:=sensors (UNTUNED starting values).
+# Publishes odom -> base_link and /odometry/filtered. map -> odom is a static identity (no SLAM),
+# so the map frame is the truck's start pose; with the default spawn (origin, facing +X) that is
+# the same as the world frame the waypoints and obstacles use.
+#
+# Inputs:
+#   /lidar_odom  KISS-ICP LiDAR odometry: x, y          (absolute in odom, drifts slowly)
+#   /bno055/imu  BNO055: yaw (fused, mag-referenced) and yaw rate
+# Wheel odometry (/wheel/odom) is deliberately NOT fused: the real WPL D12 has no wheel encoders.
+ekf_filter_node:
+  ros__parameters:
+    use_sim_time: true
+    frequency: 30.0
+    sensor_timeout: 0.5
+    two_d_mode: true                 # flat floor; height/roll/pitch are not estimated
+    publish_tf: true
+    map_frame: map
+    odom_frame: odom
+    base_link_frame: base_link
+    world_frame: odom
+    transform_time_offset: 0.0
+    transform_timeout: 0.0
+
+    # Order: x y z, roll pitch yaw, vx vy vz, vroll vpitch vyaw, ax ay az
+    odom0: /lidar_odom
+    odom0_config: [true,  true,  false,
+                   false, false, false,
+                   false, false, false,
+                   false, false, false,
+                   false, false, false]
+    odom0_differential: false
+    odom0_relative: false
+    odom0_queue_size: 5
+
+    imu0: /bno055/imu
+    imu0_config: [false, false, false,
+                  false, false, true,
+                  false, false, false,
+                  false, false, true,
+                  false, false, false]
+    imu0_differential: false
+    imu0_relative: true              # heading 0 = heading at start, matching the LiDAR odometry frame
+    imu0_remove_gravitational_acceleration: true
+    imu0_queue_size: 20
+
+    # Diagonal process noise (x y z r p y vx vy vz vr vp vy ax ay az), robot_localization defaults
+    # scaled for a slow 1:16 truck.
+    process_noise_covariance: [0.01, 0.01, 0.01, 0.01, 0.01, 0.02, 0.05, 0.05, 0.01, 0.01, 0.01, 0.04, 0.01, 0.01, 0.01]

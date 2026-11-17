@@ -8,6 +8,11 @@ source /opt/ros/jazzy/setup.bash
 # LiDAR frames. Use them in every terminal that talks to the truck (RViz, teleop, ros2 topic).
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 export FASTRTPS_DEFAULT_PROFILES_FILE="$TRUCK_NAV_WS/../config/fastdds.xml"
+# KISS-ICP (LiDAR odometry for localization:=sensors) is not in apt; it lives in this git-ignored
+# folder so the system Python is untouched. Install with the command in README_truck.md.
+if test -d "$TRUCK_NAV_WS/.deps/truck_python/kiss_icp"; then
+  export PYTHONPATH="$TRUCK_NAV_WS/.deps/truck_python:${PYTHONPATH:-}"
+fi
 if test -f "$TRUCK_NAV_WS/install/local_setup.bash"; then
   source "$TRUCK_NAV_WS/install/local_setup.bash"
 fi

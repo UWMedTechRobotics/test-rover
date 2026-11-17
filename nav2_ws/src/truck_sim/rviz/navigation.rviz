@@ -1,0 +1,120 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: nav2_rviz_plugins/Navigation 2
+    Name: Navigation 2
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Fixed Frame: map
+    Background Color: 35; 35; 35
+    Frame Rate: 15
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid (0.5 m)
+      Enabled: true
+      Reference Frame: map
+      Cell Size: 0.5
+      Plane Cell Count: 16
+    - Class: rviz_default_plugins/Map
+      Name: Arena map
+      Enabled: true
+      Topic:
+        Value: /map
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+      Alpha: 0.3
+    - Class: rviz_default_plugins/Map
+      Name: Global costmap
+      Enabled: true
+      Topic:
+        Value: /global_costmap/costmap
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+      Color Scheme: costmap
+      Alpha: 0.5
+    - Class: rviz_default_plugins/Map
+      Name: Local costmap
+      Enabled: true
+      Topic:
+        Value: /local_costmap/costmap
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+      Color Scheme: costmap
+      Alpha: 0.5
+    - Class: rviz_default_plugins/RobotModel
+      Name: Truck
+      Enabled: true
+      Description Topic:
+        Value: /robot_description
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: false
+      Show Names: true
+      Marker Scale: 0.15
+    - Class: rviz_default_plugins/PointCloud2
+      Name: LiDAR (/lidar/points)
+      Enabled: true
+      Topic:
+        Value: /lidar/points
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+      Style: Points
+      Size (Pixels): 2
+      Color Transformer: AxisColor
+      Axis: Z
+    - Class: rviz_default_plugins/Path
+      Name: Global path (/plan)
+      Enabled: true
+      Topic:
+        Value: /plan
+      Color: 0; 255; 0
+    - Class: rviz_default_plugins/Path
+      Name: Controller path
+      Enabled: true
+      Topic:
+        Value: /received_global_plan
+      Color: 255; 180; 0
+    - Class: rviz_default_plugins/PointStamped
+      Name: Lookahead point
+      Enabled: true
+      Topic:
+        Value: /lookahead_point
+      Color: 255; 0; 255
+      Radius: 0.03
+    - Class: rviz_default_plugins/Polygon
+      Name: Footprint
+      Enabled: true
+      Topic:
+        Value: /local_costmap/published_footprint
+      Color: 0; 255; 255
+    - Class: rviz_default_plugins/Odometry
+      Name: Ground truth (/ground_truth/odom)
+      Enabled: false
+      Topic:
+        Value: /ground_truth/odom
+      Keep: 200
+      Shape:
+        Value: Arrow
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: nav2_rviz_plugins/GoalTool
+    - Class: rviz_default_plugins/Measure
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Target Frame: base_link
+      Focal Point:
+        X: 1.0
+        Y: 0
+        Z: 0
+      Distance: 5
+      Pitch: 1.1
+      Yaw: 3.14
+      Name: Orbit
+    Saved: ~
+Window Geometry:
+  Width: 1300
+  Height: 850

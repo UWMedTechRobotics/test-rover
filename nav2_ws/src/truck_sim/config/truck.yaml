@@ -86,6 +86,16 @@ bno055:                      # main IMU: Bosch BNO055 9-axis with on-chip fusion
   gyro_noise_stddev: 0.0025  # rad/s
   accel_noise_stddev: 0.015  # m/s^2
   mag_noise_stddev: 4.0e-7   # tesla
+  # Realistic BNO055 errors, added by bno055_conditioner on top of the white noise above:
+  gyro_bias_initial_stddev: 0.005    # rad/s (0.3 deg/s): zero-rate offset drawn once per run, per axis
+  gyro_bias_drift_stddev: 0.002      # rad/s: slowly wandering part of the bias (steady-state std)
+  gyro_bias_correlation_time: 100.0  # s
+  heading_offset_deg: 1.0            # fused heading: constant error from imperfect mag calibration
+  heading_drift_stddev_deg: 1.5      # fused heading: slowly wandering error (bounded by the magnetometer)
+  heading_correlation_time: 20.0     # s
+  orientation_noise_deg: 0.2         # white noise on fused roll, pitch and yaw
+  mag_hard_iron_offset: [2.0e-6, -1.5e-6, 0.5e-6]  # tesla, constant (motor, battery)
+  seed: 0                            # 0 = different errors every run; set e.g. 42 to repeat a run
 
 lidar_imu:                   # secondary IMU integrated in the D1R, a child of lidar_link
   enabled: true              # false: no sensor or topic (the lidar_imu TF frame stays); launch lidar_imu:=false

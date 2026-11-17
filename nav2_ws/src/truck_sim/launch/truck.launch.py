@@ -18,7 +18,12 @@ from launch_ros.actions import Node
 import xacro
 import yaml
 
-from truck_sim.config_tools import bridge_entries, load_config, self_filter_box, world_sdf
+from truck_sim.config_tools import (BNO055_SIM_IMU, BNO055_SIM_MAG, LOCALIZATION_MODES,
+                                    bridge_entries, load_config, self_filter_box, world_sdf)
+
+BNO055_PARAMS = ('gyro_bias_initial_stddev', 'gyro_bias_drift_stddev', 'gyro_bias_correlation_time',
+                 'heading_offset_deg', 'heading_drift_stddev_deg', 'heading_correlation_time',
+                 'orientation_noise_deg', 'gyro_noise_stddev', 'accel_noise_stddev', 'mag_noise_stddev')
 
 
 def truthy(context, name):
@@ -38,6 +43,9 @@ def optional_bool(context, name):
 def launch_setup(context):
     share = get_package_share_directory('truck_sim')
     out_dir = tempfile.mkdtemp(prefix='truck_sim_')
+    localization = LaunchConfiguration('localization').perform(context)
+    if localization not in LOCALIZATION_MODES:
+        raise RuntimeError(f'localization must be one of {LOCALIZATION_MODES}, not {localization!r}')
 
     cfg = load_config(LaunchConfiguration('config').perform(context),
                       full_res=truthy(context, 'lidar_full_res'),
@@ -104,6 +112,32 @@ def launch_setup(context):
                                         ('roll_deg', 'pitch_deg', 'yaw_deg')],
                           'box_min': box_min.tolist(), 'box_max': box_max.tolist()}]),
     ]
+    bno = cfg['bno055']
+    actions.append(Node(
+        package='truck_sim', executable='bno055_conditioner', output='screen',
+        parameters=[{'use_sim_time': True, 'imu_in': BNO055_SIM_IMU, 'mag_in': BNO055_SIM_MAG,
+                     'imu_out': bno['imu_topic'], 'mag_out': bno['mag_topic'],
+                     'mag_hard_iron_offset': [float(v) for v in bno['mag_hard_iron_offset']],
+                     'seed': int(bno['seed'])}
+                    | {k: float(bno[k]) for k in BNO055_PARAMS}]))
+    mount_rpy = [math.radians(mount[k]) for k in ('roll_deg', 'pitch_deg', 'yaw_deg')]
+    if localization == 'ground_truth':
+        actions.append(Node(package='truck_sim', executable='ground_truth_localization',
+                            output='screen', parameters=[{'use_sim_time': True}]))
+    else:
+        actions += [
+            Node(package='tf2_ros', executable='static_transform_publisher', output='log',
+                 arguments=['--frame-id', 'map', '--child-frame-id', 'odom'],
+                 parameters=[{'use_sim_time': True}]),
+            Node(package='truck_sim', executable='kiss_odometry', output='screen',
+                 parameters=[os.path.join(share, 'config', 'kiss_icp.yaml'), {
+                     'use_sim_time': True,
+                     'mount_xyz': [float(mount['x']), float(mount['y']), float(mount['z'])],
+                     'mount_rpy': mount_rpy}]),
+            Node(package='robot_localization', executable='ekf_node', name='ekf_filter_node',
+                 output='log', parameters=[os.path.join(share, 'config', 'ekf.yaml'),
+                                           {'use_sim_time': True, 'imu0': bno['imu_topic']}]),
+        ]
     if truthy(context, 'rviz'):
         actions.append(Node(package='rviz2', executable='rviz2', output='log',
                             arguments=['-d', os.path.join(share, 'rviz', 'truck.rviz')],
@@ -130,5 +164,7 @@ def generate_launch_description():
                               description='Override lidar.mount.pitch_deg (positive = down)'),
         DeclareLaunchArgument('lidar_imu', default_value='',
                               description='Override lidar_imu.enabled (true/false)'),
+        DeclareLaunchArgument('localization', default_value='sensors',
+                              description='sensors (LiDAR + BNO055) or ground_truth (simulator pose: CHEAT baseline)'),
         OpaqueFunction(function=launch_setup),
     ])

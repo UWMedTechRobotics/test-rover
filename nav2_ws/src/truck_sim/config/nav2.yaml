@@ -1,0 +1,256 @@
+# Nav2 (ROS 2 Jazzy) for the simulated WPL D12 truck. Lengths in metres, speeds in m/s.
+#
+# Key derived numbers (see README_truck.md):
+#   Minimum turning radius: geometric L / tan(30 deg) = 0.19 / 0.577 = 0.33 m at the rear axle, but
+#   Gazebo's AckermannSteering clamps the commanded radius to L / sin(30 deg) = 0.38 m.
+#   We plan and gate with 0.40 m (5 % margin over what the simulated truck can actually do).
+#   Footprint: body + wheels in base_link (ground under the rear-axle centre):
+#   x -0.027 .. 0.217, y +/-0.076, plus footprint_padding. Circumscribed radius ~0.24 m.
+#
+# The launch file overrides: map yaml_filename (planning_area.yaml), odom_topic (per localization mode) and the
+# behaviour tree paths.
+
+map_server:
+  ros__parameters:
+    use_sim_time: true
+    topic_name: map
+    frame_id: map
+
+planner_server:
+  ros__parameters:
+    use_sim_time: true
+    expected_planner_frequency: 1.0
+    planner_plugins: [GridBased]
+    GridBased:
+      plugin: nav2_smac_planner::SmacPlannerHybrid
+      motion_model_for_search: DUBIN       # forward only (REEDS_SHEPP would allow reversing)
+      minimum_turning_radius: 0.40         # see header
+      angle_quantization_bins: 72
+      tolerance: 0.15                      # accept a goal cell this close if the exact one is blocked
+      downsample_costmap: false
+      allow_unknown: false
+      max_iterations: 200000
+      max_on_approach_iterations: 1000
+      max_planning_time: 2.0
+      analytic_expansion_ratio: 3.5
+      analytic_expansion_max_length: 1.5
+      reverse_penalty: 10.0
+      change_penalty: 0.0
+      non_straight_penalty: 1.2
+      cost_penalty: 3.0                    # higher = prefer paths further from obstacles
+      retrospective_penalty: 0.015
+      lookup_table_size: 3.0
+      cache_obstacle_heuristic: false
+      smooth_path: true
+
+controller_server:
+  ros__parameters:
+    use_sim_time: true
+    enable_stamped_cmd_vel: false
+    controller_frequency: 10.0
+    costmap_update_timeout: 0.5
+    min_x_velocity_threshold: 0.005
+    min_y_velocity_threshold: 0.005
+    min_theta_velocity_threshold: 0.005
+    failure_tolerance: 0.0
+    progress_checker_plugins: [progress_checker]
+    goal_checker_plugins: [goal_checker]
+    controller_plugins: [FollowPath]
+    odom_topic: /odometry/filtered         # EKF (LiDAR + IMU); never ground truth
+    progress_checker:
+      plugin: nav2_controller::SimpleProgressChecker
+      required_movement_radius: 0.1
+      movement_time_allowance: 15.0
+    goal_checker:
+      plugin: nav2_controller::SimpleGoalChecker
+      xy_goal_tolerance: 0.15
+      yaw_goal_tolerance: 0.8             # loose: a forward-only Ackermann truck cannot fix heading in place
+      stateful: true
+    FollowPath:
+      plugin: nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
+      desired_linear_vel: 0.3              # starting speed (the gate also caps at max_speed)
+      lookahead_dist: 0.5
+      min_lookahead_dist: 0.35
+      max_lookahead_dist: 0.8
+      lookahead_time: 1.5
+      use_velocity_scaled_lookahead_dist: true
+      transform_tolerance: 0.2
+      use_rotate_to_heading: false         # Ackermann: cannot turn on the spot
+      allow_reversing: false
+      min_approach_linear_velocity: 0.05
+      approach_velocity_scaling_dist: 0.4
+      use_collision_detection: true
+      max_allowed_time_to_collision_up_to_carrot: 1.0
+      use_regulated_linear_velocity_scaling: true
+      regulated_linear_scaling_min_radius: 0.6
+      regulated_linear_scaling_min_speed: 0.1
+      use_cost_regulated_linear_velocity_scaling: true
+      cost_scaling_dist: 0.3
+      cost_scaling_gain: 1.0
+      inflation_cost_scaling_factor: 6.0   # MUST equal the inflation layers' cost_scaling_factor
+      use_fixed_curvature_lookahead: false
+      max_angular_accel: 3.0
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      use_sim_time: true
+      global_frame: odom
+      robot_base_frame: base_link
+      rolling_window: true
+      width: 3
+      height: 3
+      resolution: 0.05
+      update_frequency: 5.0
+      publish_frequency: 2.0
+      transform_tolerance: 0.3
+      track_unknown_space: true
+      footprint: '[[-0.027, -0.076], [0.217, -0.076], [0.217, 0.076], [-0.027, 0.076]]'
+      footprint_padding: 0.01
+      always_send_full_costmap: true
+      plugins: [obstacle_layer, inflation_layer]
+      obstacle_layer:
+        plugin: nav2_costmap_2d::VoxelLayer
+        footprint_clearing_enabled: true
+        max_obstacle_height: 0.6
+        origin_z: 0.0
+        z_resolution: 0.05
+        z_voxels: 12                       # 0 .. 0.6 m
+        unknown_threshold: 15
+        mark_threshold: 0
+        publish_voxel_map: false
+        combination_method: 1
+        # 3D raytracing: a ray that passes ABOVE a low box (to something seen behind it) does not
+        # clear the box, unlike a 2D obstacle layer. Rays only exist where the forward-only D1R
+        # actually looks, so cells outside its field of view are never cleared.
+        observation_sources: lidar_mark lidar_clear
+        lidar_mark:                        # marks obstacles: returns 4-60 cm above the ground
+          topic: /lidar/points
+          data_type: PointCloud2
+          marking: true
+          clearing: false
+          min_obstacle_height: 0.04        # floor is ~0 (+/-2.7 cm range noise near the truck)
+          max_obstacle_height: 0.6
+          obstacle_min_range: 0.0
+          obstacle_max_range: 4.0
+          expected_update_rate: 0.5
+          inf_is_valid: false
+        lidar_clear:                       # clears along rays, including rays to the floor
+          topic: /lidar/points
+          data_type: PointCloud2
+          marking: false
+          clearing: true
+          min_obstacle_height: -0.1
+          max_obstacle_height: 0.6
+          raytrace_min_range: 0.0
+          raytrace_max_range: 5.0
+          expected_update_rate: 0.5
+          inf_is_valid: false
+      inflation_layer:
+        plugin: nav2_costmap_2d::InflationLayer
+        inflation_radius: 0.45             # >= circumscribed radius (0.24 m); extra margin keeps paths off obstacles
+        cost_scaling_factor: 6.0           # MUST equal RPP inflation_cost_scaling_factor
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      use_sim_time: true
+      global_frame: map
+      robot_base_frame: base_link
+      rolling_window: false                # sized by the planning-area map (config/planning_area.yaml)
+      resolution: 0.05
+      update_frequency: 2.0
+      publish_frequency: 1.0
+      transform_tolerance: 0.3
+      track_unknown_space: true
+      footprint: '[[-0.027, -0.076], [0.217, -0.076], [0.217, 0.076], [-0.027, 0.076]]'
+      footprint_padding: 0.01
+      always_send_full_costmap: true
+      plugins: [static_layer, obstacle_layer, inflation_layer]
+      static_layer:
+        plugin: nav2_costmap_2d::StaticLayer
+        map_subscribe_transient_local: true
+      obstacle_layer:
+        plugin: nav2_costmap_2d::VoxelLayer
+        footprint_clearing_enabled: true
+        max_obstacle_height: 0.6
+        origin_z: 0.0
+        z_resolution: 0.05
+        z_voxels: 12                       # 0 .. 0.6 m
+        unknown_threshold: 15
+        mark_threshold: 0
+        publish_voxel_map: false
+        combination_method: 1
+        # 3D raytracing: a ray that passes ABOVE a low box (to something seen behind it) does not
+        # clear the box, unlike a 2D obstacle layer. Rays only exist where the forward-only D1R
+        # actually looks, so cells outside its field of view are never cleared.
+        observation_sources: lidar_mark lidar_clear
+        lidar_mark:                        # marks obstacles: returns 4-60 cm above the ground
+          topic: /lidar/points
+          data_type: PointCloud2
+          marking: true
+          clearing: false
+          min_obstacle_height: 0.04        # floor is ~0 (+/-2.7 cm range noise near the truck)
+          max_obstacle_height: 0.6
+          obstacle_min_range: 0.0
+          obstacle_max_range: 4.0
+          expected_update_rate: 0.5
+          inf_is_valid: false
+        lidar_clear:                       # clears along rays, including rays to the floor
+          topic: /lidar/points
+          data_type: PointCloud2
+          marking: false
+          clearing: true
+          min_obstacle_height: -0.1
+          max_obstacle_height: 0.6
+          raytrace_min_range: 0.0
+          raytrace_max_range: 5.0
+          expected_update_rate: 0.5
+          inf_is_valid: false
+      inflation_layer:
+        plugin: nav2_costmap_2d::InflationLayer
+        inflation_radius: 0.45             # >= circumscribed radius (0.24 m); extra margin keeps paths off obstacles
+        cost_scaling_factor: 6.0           # MUST equal RPP inflation_cost_scaling_factor
+
+bt_navigator:
+  ros__parameters:
+    use_sim_time: true
+    global_frame: map
+    robot_base_frame: base_link
+    odom_topic: /odometry/filtered         # EKF (LiDAR + IMU); never ground truth
+    transform_tolerance: 0.3
+    bt_loop_duration: 10
+    default_server_timeout: 1000
+    navigators: [navigate_to_pose, navigate_through_poses]
+    navigate_to_pose:
+      plugin: nav2_bt_navigator::NavigateToPoseNavigator
+    navigate_through_poses:
+      plugin: nav2_bt_navigator::NavigateThroughPosesNavigator
+
+waypoint_follower:
+  ros__parameters:
+    use_sim_time: true
+    loop_rate: 10
+    stop_on_failure: true
+    waypoint_task_executor_plugin: wait_at_waypoint
+    wait_at_waypoint:
+      plugin: nav2_waypoint_follower::WaitAtWaypoint
+      enabled: true
+      waypoint_pause_duration: 200
+
+# Safety gate between Nav2 (/nav/cmd_vel) and the truck (/cmd_vel). Starts DISARMED.
+truck_cmd_gate:
+  ros__parameters:
+    use_sim_time: true
+    initially_armed: false
+    max_speed: 0.3                         # hard cap, whatever Nav2 asks for
+    min_turning_radius: 0.40               # |angular.z| <= linear.x / this (Ackermann limit)
+    pose_timeout: 0.5                      # wall s without fresh localization -> latch DISARMED
+    lidar_timeout: 1.0                     # wall s without a fresh /lidar/points -> latch DISARMED
+    lidar_max_sim_age: 0.6                 # sim s: older clouds count as stale
+    command_timeout: 0.5                   # wall s without /nav/cmd_vel -> stop (stays armed)
+    obstacle_min_height: 0.04              # obstacle-stop height band in base_link
+    obstacle_max_height: 0.6
+    stop_reserve: 0.12                     # always keep this much clear ahead of the bumper
+    reaction_time: 0.3
+    deceleration: 0.8                      # m/s^2 assumed for the stopping distance

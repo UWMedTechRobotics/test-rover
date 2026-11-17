@@ -32,11 +32,9 @@ def test_overrides(cfg):
 def test_imu_bridge_topics_follow_the_config(cfg):
     static = [{'ros_topic_name': '/clock'}]
     topics = {e['ros_topic_name']: e for e in bridge_entries(cfg, static)}
-    assert topics['/bno055/imu']['ros_type_name'] == 'sensor_msgs/msg/Imu'
-    assert topics['/bno055/mag']['gz_type_name'] == 'gz.msgs.Magnetometer'
+    assert topics['/bno055/imu_sim']['ros_type_name'] == 'sensor_msgs/msg/Imu'
+    assert topics['/bno055/mag_sim']['gz_type_name'] == 'gz.msgs.Magnetometer'
     assert '/lidar/imu' in topics and '/clock' in topics
-    cfg['bno055']['imu_topic'] = '/imu/data'
-    assert '/imu/data' in {e['ros_topic_name'] for e in bridge_entries(cfg, static)}
 
 
 def test_lidar_imu_can_be_disabled():
