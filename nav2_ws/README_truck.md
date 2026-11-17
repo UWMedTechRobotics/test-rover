@@ -9,10 +9,12 @@ window on the Intel GPU, an arming gate, and the same LiDAR contract (`/lidar/po
 > **Test status (2026-11-16).** Navigation uses **only the LiDAR and the BNO055** (see "How we
 > avoid cheating"). In the walled room world (`world_room.yaml`, the navigation default), five
 > goals passed with sensors-only localization: two `mission` goals and three click goals.
-> Localization error over 7 m of clicks: mean 0.14 m, max 0.32 m. That is a handful of runs,
-> not a tuned or repeatability-tested system. In the open `world.yaml` the forward-only LiDAR
-> often sees only floor; the truck then stops (`lidar_odometry_lost`) instead of driving blind.
-> See `TRUCK_PROGRESS.md` (repository root).
+> Localization error over 7 m of clicks: mean 0.14 m, max 0.32 m. In a fixed sequence of 8 click
+> goals, 5 were reached, driving 1.0-1.6x the shortest possible path. Known failures: goals
+> tight against an obstacle (no reversing) and localization drift when only one wall is in view.
+> That is a handful of runs, not a tuned or repeatability-tested system. In the open
+> `world.yaml` the forward-only LiDAR often sees only floor; the truck then stops
+> (`lidar_odometry_lost`) instead of driving blind. See `TRUCK_PROGRESS.md` (repository root).
 
 Package: `nav2_ws/src/truck_sim`. Scripts in `nav2_ws/`: `truck_env.sh`, `truck_run.sh` (manual
 driving), `truck_nav_run.sh` (with Nav2), `truck_gui.sh`, `truck_click_viewer.sh` (Gazebo window
@@ -341,13 +343,22 @@ are removed. The box is the body, the wheels at full lock and the LiDAR, plus `m
 | `/nav/arm` says `stale_pose` / `stale_lidar`, or the truck disarms itself | An input stopped. `ros2 topic echo /nav/safety_status` shows details. Fix it, then arm again. |
 | `lidar_odometry_lost` (panel: "arming refused") | The LiDAR sees only floor, so position is unknown. Use the room world, or drive it (teleop, disarmed) until obstacles or walls are in view. |
 | Goal accepted but the truck does not move | Not armed, or the gate is stopping it: check `reason` in `/nav/safety_status` (`obstacle_stop`, `command_timeout`). |
-| `RegulatedPurePursuitController detected collision ahead!` | The controller's collision check aborted (seen in the 3-waypoint test). See TRUCK_PROGRESS.md. |
+| `RegulatedPurePursuitController detected collision ahead!` | The controller's arc to its lookahead point touches an obstacle. The navigator replans up to 3 times; it can still fail next to obstacles. |
+| `failed to plan ... "Start occupied"` | The truck's footprint touches an inflated obstacle, so no plan can start. Forward-only: drive it out with teleop (disarmed), then click again. |
+| Panel: "no forward-only path found from here" | No arrival heading has a forward-only path (truck boxed in, or facing a wall). Click a goal with more room, or teleop it out. |
+| Truck "arrives" but is visibly off, or later goals fail oddly | Localization drifted (often along a single wall). Measure with `pose_error`; restart the simulation to reset. |
 | `kiss_icp is not importable` | Run the KISS-ICP install above. |
 | Truck does not move with teleop | Click the teleop terminal. If Nav2 is running and armed, disarm first. |
 
 ## Known limits
 
-- **Navigation is largely untested and untuned** (see the status box at the top).
+- **Navigation is lightly tested and untuned** (see the status box at the top).
+- **Forward only.** The planner (DUBIN), RPP and the gate refuse reverse, so tight spots and
+  goals right beside obstacles can be dead ends. The real truck can reverse.
+- **Single-wall degeneracy.** With mostly one flat wall in view, KISS-ICP cannot measure motion
+  along it; one run drifted 2.9 m. Not detected or handled yet.
+- **The forward-only LiDAR** never sees beside or behind the truck, so obstacles there are known
+  only if seen earlier.
 - **Drive is velocity-controlled.** AckermannSteering sets wheel speeds directly; motor torque and
   battery are not modelled. Payload mass changes weight transfer, grip and tipping, not
   straight-line acceleration.
