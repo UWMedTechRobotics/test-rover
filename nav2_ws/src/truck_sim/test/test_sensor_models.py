@@ -54,3 +54,19 @@ def test_relative_errors_ignore_start_offset():
     errors = relative_errors(truth, estimate)
     assert errors[0] == (0.0, 0.0)
     assert errors[1][0] == pytest.approx(0.1) and errors[1][1] == pytest.approx(0.05)
+
+
+def test_above_floor_drops_ground_returns():
+    import numpy as np
+    from truck_sim.config_tools import rotation_from_rpy
+    from truck_sim.sensor_models import above_floor, homogeneous
+    base_T_lidar = homogeneous(rotation_from_rpy(0, 0, 0), np.array([0.16, 0, 0.1235]))
+    # lidar_link z = -0.1235 is the floor; -0.0835 is 4 cm up; 0.1 is a wall return.
+    xyz = np.array([[1, 0, -0.1235], [2, 1, -0.10], [1, 0, -0.0735], [3, 0, 0.1]])
+    kept = above_floor(xyz, base_T_lidar, 0.04)
+    assert kept.tolist() == [[1, 0, -0.0735], [3, 0, 0.1]]
+    # Tilted 10 deg down: a floor point 1 m ahead is still recognised as floor.
+    tilted = homogeneous(rotation_from_rpy(0, np.radians(10), 0), np.array([0.16, 0, 0.1235]))
+    floor_base = np.array([1.16, 0.0, 0.0])
+    floor_lidar = np.linalg.inv(tilted) @ np.append(floor_base, 1.0)
+    assert len(above_floor(floor_lidar[None, :3], tilted, 0.04)) == 0

@@ -105,6 +105,16 @@ def lidar_to_base_pose(lidar_pose, base_T_lidar):
     return base_T_lidar @ lidar_pose @ np.linalg.inv(base_T_lidar)
 
 
+def above_floor(xyz, base_T_lidar, min_height):
+    """LiDAR-frame points whose height in base_link is above min_height (drops the floor).
+
+    The flat floor is most of every scan but only constrains z, roll and pitch; left in, it pins
+    ICP's x/y to "no motion" (measured: 98 % floor, KISS-ICP reported 0 m over a 2.8 m drive).
+    """
+    z = xyz @ base_T_lidar[2, :3] + base_T_lidar[2, 3]
+    return xyz[z > min_height]
+
+
 def yaw_of_matrix(m):
     return math.atan2(m[1, 0], m[0, 0])
 

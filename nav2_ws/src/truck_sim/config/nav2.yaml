@@ -249,6 +249,8 @@ truck_cmd_gate:
     lidar_timeout: 1.0                     # wall s without a fresh /lidar/points -> latch DISARMED
     lidar_max_sim_age: 0.6                 # sim s: older clouds count as stale
     command_timeout: 0.5                   # wall s without /nav/cmd_vel -> stop (stays armed)
+    lidar_tracking_topic: /lidar_odom/tracking   # KISS-ICP: false when only floor is visible
+    lidar_odom_timeout: 1.0                # wall s without tracking=true -> latch DISARMED (lidar_odometry_lost)
     obstacle_min_height: 0.04              # obstacle-stop height band in base_link
     obstacle_max_height: 0.6
     stop_reserve: 0.12                     # always keep this much clear ahead of the bumper

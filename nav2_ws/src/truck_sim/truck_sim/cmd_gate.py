@@ -1,8 +1,8 @@
 """Arming gate between Nav2 and the simulated truck: /nav/cmd_vel -> /cmd_vel.
 
 Adapted from the boat's thrust_adapter. Starts DISARMED. Arming (/nav/arm) needs fresh pose and
-LiDAR, three good clouds and one second of stable inputs. A stale pose or LiDAR while armed
-latches DISARMED (explicit re-arm required). Command loss, or real LiDAR returns inside the
+LiDAR, three good clouds and one second of stable inputs. A stale pose, LiDAR or LiDAR odometry
+(/lidar_odom/tracking false: only floor in view) while armed latches DISARMED (explicit re-arm required). Command loss, or real LiDAR returns inside the
 swept footprint over the stopping distance, command a stop without disarming.
 Watchdogs run on wall time so they still fire if the simulation stalls.
 
@@ -24,7 +24,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from std_srvs.srv import SetBool
 
 from .config_tools import rotation_from_rpy
@@ -42,6 +42,7 @@ class CmdGate(Node):
         self.lidar_timeout = float(p('lidar_timeout', 1.0))
         self.lidar_max_sim_age = float(p('lidar_max_sim_age', 0.6))
         self.command_timeout = float(p('command_timeout', 0.5))
+        self.lidar_odom_timeout = float(p('lidar_odom_timeout', 1.0))
         self.band = (float(p('obstacle_min_height', 0.04)), float(p('obstacle_max_height', 0.6)))
         self.stop_cfg = dict(reserve=float(p('stop_reserve', 0.12)),
                              reaction_time=float(p('reaction_time', 0.3)),
@@ -50,7 +51,7 @@ class CmdGate(Node):
         self.mount_t = np.array(p('mount_xyz', [0.16, 0.0, 0.1235]), dtype=float)
         self.mount_r = rotation_from_rpy(*p('mount_rpy', [0.0, 0.0, 0.0]))
 
-        self.pose, self.lidar = Sample(), Sample()
+        self.pose, self.lidar, self.lidar_odom = Sample(), Sample(), Sample()
         self.velocity = (0.0, 0.0)
         self.command, self.command_wall = (0.0, 0.0), -math.inf
         self.points = np.empty((0, 3))
@@ -65,6 +66,12 @@ class CmdGate(Node):
         self.create_subscription(Odometry, p('odom_topic', '/odometry/filtered'), self.on_pose, 10)
         self.create_subscription(PointCloud2, p('lidar_topic', '/lidar/points'), self.on_cloud,
                                  qos_profile_sensor_data)
+        # LiDAR odometry stops when only floor is in view; the EKF would then extrapolate.
+        # tracking=false (only floor in view) for lidar_odom_timeout latches DISARMED.
+        tracking_topic = p('lidar_tracking_topic', '/lidar_odom/tracking')
+        self.watch_lidar_odom = bool(tracking_topic)
+        if self.watch_lidar_odom:
+            self.create_subscription(Bool, tracking_topic, self.on_lidar_tracking, 10)
         self.create_service(SetBool, '/nav/arm', self.on_arm)
         self.create_timer(0.05, self.tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
         self.get_logger().info(f'DISARMED. max_speed={self.max_speed} m/s, '
@@ -91,6 +98,10 @@ class CmdGate(Node):
                 and self.pose.update(time.monotonic(), stamp, self.sim_now())):
             self.velocity = speed, yaw_rate
 
+    def on_lidar_tracking(self, msg):
+        if msg.data:  # Bool has no stamp: freshness on wall time only.
+            self.lidar_odom.wall = time.monotonic()
+
     def on_cloud(self, msg):
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         try:
@@ -108,6 +119,8 @@ class CmdGate(Node):
             return 'stale_pose'
         if not self.lidar.fresh(now, sim, self.lidar_timeout, self.lidar_max_sim_age):
             return 'stale_lidar'
+        if self.watch_lidar_odom and not 0 <= now - self.lidar_odom.wall <= self.lidar_odom_timeout:
+            return 'lidar_odometry_lost'
         return ''
 
     def on_arm(self, req, response):

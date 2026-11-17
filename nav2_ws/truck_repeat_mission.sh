@@ -2,7 +2,7 @@
 # Run a truck mission N times, each from a fresh headless simulation, and summarise the results.
 #   bash nav2_ws/truck_repeat_mission.sh [runs] [mission arguments...]
 # With no mission arguments it runs config/mission_course.yaml. Environment:
-#   LOCALIZATION=sensors|ground_truth (default sensors), WORLD_CONFIG=/path (default world.yaml),
+#   LOCALIZATION=sensors|ground_truth (default sensors), WORLD_CONFIG=/path (default world_room.yaml),
 #   NAV_ARGS="extra launch args", MISSION_TIMEOUT=seconds (default 300).
 # Results: nav2_ws/truck_results/<timestamp>/run<N>.json and run<N>.launch.log.
 # Do not run it while another simulation (truck or boat) is running.
@@ -14,7 +14,7 @@ shift || true
 share="$(ros2 pkg prefix truck_sim)/share/truck_sim"
 [ "$#" -gt 0 ] || set -- --file "$share/config/mission_course.yaml"
 localization="${LOCALIZATION:-sensors}"
-world="${WORLD_CONFIG:-$share/config/world.yaml}"
+world="${WORLD_CONFIG:-$share/config/world_room.yaml}"
 out="$ws/truck_results/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$out"
 if pgrep -f '[g]z sim' >/dev/null; then

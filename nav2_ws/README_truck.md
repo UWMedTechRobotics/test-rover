@@ -6,12 +6,13 @@ them to the boat. It follows the boat's layout: one headless server terminal, a 
 window on the Intel GPU, an arming gate, and the same LiDAR contract (`/lidar/points`,
 `sensor_msgs/PointCloud2`, `lidar_link`, best-effort sensor-data QoS). Simulation only.
 
-> **Test status (2026-11-16).** Navigation now uses **only the LiDAR and the BNO055** by default
-> (see "How we avoid cheating"). With that, **navigation does not work yet**: in the one 2 m test
-> the LiDAR odometry (KISS-ICP) never registered any translation, so the truck thought it had not
-> moved and drove off (final localization error 6.0 m). Heading from the BNO055 was within 3 deg.
-> Manual driving, the sensors and the click-to-navigate plumbing work. The earlier passing Nav2
-> runs used the simulator's true pose and do not count. See `TRUCK_PROGRESS.md` (repository root).
+> **Test status (2026-11-16).** Navigation uses **only the LiDAR and the BNO055** (see "How we
+> avoid cheating"). In the walled room world (`world_room.yaml`, the navigation default), five
+> goals passed with sensors-only localization: two `mission` goals and three click goals.
+> Localization error over 7 m of clicks: mean 0.14 m, max 0.32 m. That is a handful of runs,
+> not a tuned or repeatability-tested system. In the open `world.yaml` the forward-only LiDAR
+> often sees only floor; the truck then stops (`lidar_odometry_lost`) instead of driving blind.
+> See `TRUCK_PROGRESS.md` (repository root).
 
 Package: `nav2_ws/src/truck_sim`. Scripts in `nav2_ws/`: `truck_env.sh`, `truck_run.sh` (manual
 driving), `truck_nav_run.sh` (with Nav2), `truck_gui.sh`, `truck_click_viewer.sh` (Gazebo window
@@ -78,11 +79,11 @@ radius, so a turn rate above speed / 0.38 makes no difference.
 | `rviz:=true` | Also open RViz from this terminal |
 | `config:=/path/truck.yaml` | Another truck config |
 
-## B. Navigation with Nav2 (sensors only; NOT working yet)
+## B. Navigation with Nav2 (sensors only; lightly tested)
 
 | Terminal | Paste | Wait for / do |
 |---|---|---|
-| 1. Simulation + Nav2 | `cd ~/mtr-lidar-starter && bash nav2_ws/truck_nav_run.sh` | `Managed nodes are active` (about 10 s) |
+| 1. Simulation + Nav2 | `cd ~/mtr-lidar-starter && bash nav2_ws/truck_nav_run.sh` | `Managed nodes are active` (about 10 s). Starts the walled room world |
 | 2. Gazebo window (optional) | `cd ~/mtr-lidar-starter && bash nav2_ws/truck_click_viewer.sh` | The truck and the Truck navigation panel (see E) |
 | 3. RViz | `cd ~/mtr-lidar-starter && source nav2_ws/truck_env.sh && GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA rviz2 -d nav2_ws/src/truck_sim/rviz/navigation.rviz --ros-args -p use_sim_time:=true` | Map, costmaps, truck |
 | 4. Commands | `cd ~/mtr-lidar-starter && source nav2_ws/truck_env.sh` | then the commands below |
@@ -147,21 +148,29 @@ Check `max_abs_y_m` (it must leave the centre line by more than 0.226 m to clear
 - **Controller:** Regulated Pure Pursuit, 0.3 m/s, no reversing, no rotate-in-place.
 - **Safety gate** (`cmd_gate`, adapted from the boat's thrust adapter): Nav2 publishes
   `/nav/cmd_vel`; only the gate drives `/cmd_vel`. It starts disarmed, and `/nav/arm` needs fresh
-  pose and LiDAR plus three good clouds and one second of stable inputs. Stale pose (0.5 s) or
-  LiDAR (1.0 s) **latches disarmed**. Command loss (0.5 s) or a real return inside the footprint
+  pose and LiDAR plus three good clouds and one second of stable inputs. Stale pose (0.5 s),
+  LiDAR (1.0 s) or LiDAR odometry not tracking (1.0 s, `lidar_odometry_lost`) **latches disarmed**. Command loss (0.5 s) or a real return inside the footprint
   swept over the stopping distance stops the truck. It caps speed at 0.3 m/s and limits curvature
   to 1 / 0.40 m. Status: `ros2 topic echo /nav/safety_status`. While disarmed the gate is silent,
   so keyboard teleop still works. **Do not teleop while armed**: both would drive `/cmd_vel`.
 - All values are in `config/nav2.yaml` (Nav2 + gate), with comments.
 
-## C. Sensor-based localization (the default; NOT working yet)
+## C. Sensor-based localization (the default)
 
 Used by default by `truck_nav_run.sh` and `truck_run.sh`.
 
-**Known problem:** in the 2026-11-16 test, `/lidar_odom` stayed at (0.06, 0.02) m while the truck
-drove 6 m. Suspected (not verified): the flat floor dominates the cloud and constrains only
-height, roll and pitch, so ICP finds no x/y motion against the few small obstacles. Next things
-to try: drop floor points before registration, and check KISS-ICP's adaptive threshold at 10 Hz.
+- **Floor removal.** Points less than `min_height` (0.04 m) above the ground in `base_link` are
+  dropped before KISS-ICP. The flat floor was 98 % of each scan and held ICP's x/y at zero
+  (it reported 0.00 m after a 2.8 m drive).
+- **Blind scans.** With fewer than `min_points` (20) points above the floor, x/y cannot be
+  measured. `kiss_odometry` then holds its last pose (so the EKF does not extrapolate; it once
+  drifted to 634 m) and publishes `/lidar_odom/tracking: false`. If tracking is false for 1 s,
+  the gate latches DISARMED with reason `lidar_odometry_lost`, and arming is refused until the
+  LiDAR sees something again. Coasting through blind scans was tried offline and rejected:
+  without wheel encoders the speed is unknown when the truck slows or stops.
+- **Walls.** A forward-only LiDAR in an open plane with six small objects is blind whenever it
+  turns away from them. The navigation default is therefore `world_room.yaml` (the same course
+  inside four 0.5 m walls, like an indoor room).
 
 - **LiDAR odometry: KISS-ICP.** It registers the full 3D cloud, with no field-of-view assumption, so
   it suits a forward-only solid-state LiDAR. The floor constrains height, roll and pitch.
@@ -187,7 +196,8 @@ to try: drop floor points before registration, and check KISS-ICP's adaptive thr
 
   It reports the mean, max and final position error, the final error as a % of the distance
   driven, and the heading error.
-- **Featureless test:** `world_config:=.../config/world_featureless.yaml` (an empty floor).
+- **Featureless test:** `world_config:=.../config/world_featureless.yaml` (an empty floor). Expect
+  `lidar_odometry_lost` immediately: there is nothing to localize against.
 
 ## D. Repeated missions
 
@@ -227,7 +237,8 @@ the same convention localization uses. It rejects clicks outside the global cost
 area), on unknown cells, or with a lethal/inscribed cell within 0.08 m in Nav2's **LiDAR global
 costmap** (`/global_costmap/costmap`). It never reads the world file. Its truck pose for the goal
 heading comes from TF `map -> base_link` (the EKF). An obstacle the LiDAR has not seen yet is not
-rejected; Nav2 then plans around it once seen, or fails.
+rejected; Nav2 then plans around it once seen, or fails. If the LiDAR sees only floor, arming is refused
+(`lidar_odometry_lost`) and the panel says so.
 Do not send waypoint, mission or RViz goals at the same time as click goals.
 
 Build needs: `ros-jazzy-gz-gui-vendor`, `ros-jazzy-gz-rendering-vendor`,
@@ -277,7 +288,8 @@ tools (`pose_error`, `truck_mission`) and the bridge subscribes to a ground-trut
 | `/bno055/mag` | `MagneticField`, tesla, with hard-iron offset | `bno055` | 100 Hz |
 | `/lidar/imu` | `Imu` from the D1R's integrated IMU (optional) | `lidar_imu` | 100 Hz |
 | `/ground_truth/odom` | `Odometry`, true pose (simulation only) | `map` -> `base_link` | 50 Hz |
-| `/lidar_odom` | `Odometry`, KISS-ICP | `odom` -> `base_link` | 10 Hz |
+| `/lidar_odom` | `Odometry`, KISS-ICP (holds the last pose while blind) | `odom` -> `base_link` | 10 Hz |
+| `/lidar_odom/tracking` | `std_msgs/Bool`: false when only floor is in view | | 10 Hz |
 | `/odometry/filtered` | `Odometry`, EKF; the pose Nav2 and the gate use | `odom` -> `base_link` | ~20 Hz |
 | gz `/truck_nav/click_goal/{world,stop,status}` | Gazebo transport: `Vector3d` click, `Boolean` stop, `StringMsg` status | world | |
 | `/tf`, `/tf_static` | map -> odom -> base_link -> wheels, bno055, lidar_link -> lidar_imu | | |
@@ -294,7 +306,8 @@ ROS 2 `bno055` driver; set `bno055.imu_topic`, `mag_topic` and `frame_id` to mat
 | File | Contents |
 |---|---|
 | `truck.yaml` | Every dimension, mass, mount, limit; LiDAR; BNO055 and its error model; self-filter |
-| `world.yaml` | Obstacle course (simulator only; navigation never reads it) |
+| `world.yaml` | Obstacle course, open floor (simulator only; navigation never reads it). Default for manual driving |
+| `world_room.yaml` | The same course inside four walls. Default for `truck_nav_run.sh` |
 | `planning_area.yaml` | Planning area / geofence for the navigation map, in the map frame |
 | `world_box_test.yaml`, `world_featureless.yaml` | Avoidance and featureless test worlds |
 | `nav2.yaml` | Planner, controller, costmaps, safety gate (untuned starting values) |
@@ -314,6 +327,7 @@ are removed. The box is the body, the wheels at full lock and the LiDAR, plus `m
 | Times jump, odd point counts | Two simulations are running. Stop everything, check `pgrep -af "gz sim"`, `pkill -f "gz sim"` if needed. |
 | `/nav/arm` says `waiting for three fresh clouds...` | Just started; wait a few seconds and retry. |
 | `/nav/arm` says `stale_pose` / `stale_lidar`, or the truck disarms itself | An input stopped. `ros2 topic echo /nav/safety_status` shows details. Fix it, then arm again. |
+| `lidar_odometry_lost` (panel: "arming refused") | The LiDAR sees only floor, so position is unknown. Use the room world, or drive it (teleop, disarmed) until obstacles or walls are in view. |
 | Goal accepted but the truck does not move | Not armed, or the gate is stopping it: check `reason` in `/nav/safety_status` (`obstacle_stop`, `command_timeout`). |
 | `RegulatedPurePursuitController detected collision ahead!` | The controller's collision check aborted (seen in the 3-waypoint test). See TRUCK_PROGRESS.md. |
 | `kiss_icp is not importable` | Run the KISS-ICP install above. |

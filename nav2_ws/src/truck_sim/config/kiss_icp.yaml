@@ -7,6 +7,8 @@ kiss_odometry:
     output_topic: /lidar_odom           # nav_msgs/Odometry odom -> base_link (no TF; the EKF owns TF)
     max_range: 10.0                     # m; returns beyond this are ignored for registration
     min_range: 0.1
+    min_height: 0.04                    # m in base_link: drop floor returns (same band as the costmaps)
+    min_points: 20                      # fewer points above the floor -> hold the last pose, tracking=false
     voxel_size: 0.05                    # m, local map voxel
     max_points_per_voxel: 20
     initial_threshold: 0.5              # m, initial ICP correspondence distance

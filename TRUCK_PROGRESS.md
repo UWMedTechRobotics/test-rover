@@ -1,5 +1,43 @@
 # Truck simulation progress
 
+## 2026-11-16 (later): sensors-only localization fixed
+
+The first cheat-free test failed because KISS-ICP never registered translation. Diagnosed on
+recorded drives (offline KISS-ICP runs, scored against ground truth):
+
+| Finding | Evidence |
+|---|---|
+| Floor is 98 % of each scan and holds ICP x/y at zero | 2.83 m drive: KISS-ICP 0.00 m. Floor removed (z > 0.04 m in base_link): course drive mean error 2.21 m -> 0.30 m |
+| With only floor in view (0 points above it), nothing can be measured | course drive: blind 17-20 s and from 25 s; error jumps across each gap |
+| The EKF extrapolates its velocity when KISS-ICP goes silent | `/odometry/filtered` drifted to (634, 199) m with the truck stopped at (1.9, 1.0) |
+| Coasting through blind scans (constant speed + BNO055 yaw) | Rejected: helped a steady drive (0.68 -> 0.09 m mean), hurt one that slowed down (0.39 -> 0.43, max 1.6 m) |
+| KISS-ICP settings (voxel 0.02-0.1, points per voxel, range, threshold, floor height) | Kept the defaults: none better on both the room and open-course drives |
+
+Changes:
+- `kiss_odometry` drops floor points (`min_height` 0.04 m). With fewer than 20 points above
+  the floor it holds the last pose and publishes `/lidar_odom/tracking: false`.
+- `cmd_gate` latches DISARMED after 1 s without tracking (`lidar_odometry_lost`); arming is refused
+  while blind. In the open world this stopped the truck instead of letting it run off.
+- New `world_room.yaml` (the course inside four 0.5 m walls), the default for
+  `truck_nav_run.sh`, `mission` and `truck_repeat_mission.sh`. Manual driving keeps `world.yaml`.
+
+Results, sensors only, room world (default launch; `check_no_cheat` PASS):
+
+| Test | Result |
+|---|---|
+| `mission` goal (2.0, 0.8) | PASS, 11.0 s, 2.5 m, 0.03 m from goal, min clearance 0.124 m; localization error mean 0.25, max 0.35 m (KISS-ICP under-read the forward travel by 0.33 m) |
+| `mission` goal (4.5, -1.2), continuing | PASS, 17.6 s, 4.31 m, min clearance 0.203 m |
+| Click (3.0, -0.1) between the cubes | SUCCESS, true end position (3.10, -0.06) |
+| Clicks (1.2, 0.9) then (3.5, 0.9) | Both SUCCESS; `pose_error` over 7.08 m: mean 0.135 m, max 0.321 m, final 0.074 m (1.0 %); heading mean 3.6 deg, max 6.5 deg |
+| Open `world.yaml`, goal (2.0, 0.8) | Stopped by the gate (`lidar_odometry_lost`) at (0.65, 0.72) facing open floor; no runaway |
+
+Clicks were sent with a script that publishes like the GUI plugin (one long-lived Gazebo
+publisher). Two clicks sent with the one-shot `gz topic` CLI never reached the bridge
+(discovery timing); the plugin keeps its publisher open, so it should not hit this, but a real
+mouse click is still untested. Earlier ground-truth runs (A1-A3) and the course mission
+(`mission_course.yaml`) have not been rerun with sensors; goals right next to obstacles still
+fail in the planner/RPP as in A3 (seen again for goal (2.0, 0.0) beside box_long).
+
 ## 2026-11-16: cheating removed, click-to-navigate added
 
 **Rule:** navigation may use only the D1R LiDAR (`/lidar/points`) and the BNO055 (`/bno055/imu`).

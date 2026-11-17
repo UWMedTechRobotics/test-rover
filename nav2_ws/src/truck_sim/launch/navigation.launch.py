@@ -74,6 +74,8 @@ def launch_setup(context):
                             'use_sim_time': True,
                             'initially_armed': value('initially_armed').lower() == 'true',
                             'odom_topic': odom_topic,
+                            # No KISS-ICP in the ground-truth baseline.
+                            'lidar_tracking_topic': '/lidar_odom/tracking' if localization == 'sensors' else '',
                             'footprint': [x_min - pad, x_max + pad, half_width + pad],
                             'mount_xyz': [float(mount['x']), float(mount['y']), float(mount['z'])],
                             'mount_rpy': [math.radians(mount[k]) for k in
@@ -103,7 +105,9 @@ def generate_launch_description():
     cfg = os.path.join(share, 'config')
     return LaunchDescription([
         DeclareLaunchArgument('config', default_value=os.path.join(cfg, 'truck.yaml')),
-        DeclareLaunchArgument('world_config', default_value=os.path.join(cfg, 'world.yaml')),
+        # Indoor room (walls + the course). LiDAR-only localization needs something other than
+        # floor in view; the open world.yaml leaves the forward-only D1R blind in many headings.
+        DeclareLaunchArgument('world_config', default_value=os.path.join(cfg, 'world_room.yaml')),
         DeclareLaunchArgument('nav2_params', default_value=os.path.join(cfg, 'nav2.yaml')),
         DeclareLaunchArgument('planning_area', default_value=os.path.join(cfg, 'planning_area.yaml'),
                               description='Geofence for the global map, in the map frame'),

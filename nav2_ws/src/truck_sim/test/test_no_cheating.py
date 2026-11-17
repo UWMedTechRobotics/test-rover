@@ -86,7 +86,7 @@ def test_navigation_map_is_not_built_from_world_file():
     assert call and call.group(1) == 'area'
     assert "open(value('planning_area'))" in text
     assert "open(value('world_config'))" not in text
-    for name in ['world.yaml', 'world_box_test.yaml', 'world_featureless.yaml']:
+    for name in ['world.yaml', 'world_room.yaml', 'world_box_test.yaml', 'world_featureless.yaml']:
         with open(os.path.join(CONFIG, name)) as stream:
             assert 'arena' not in yaml.safe_load(stream), name
 

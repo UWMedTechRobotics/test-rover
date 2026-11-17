@@ -101,7 +101,9 @@ def main():
     parser.add_argument('--arm', action='store_true', help='call /nav/arm first (retries 60 s)')
     parser.add_argument('--timeout', type=float, default=300.0, help='wall seconds')
     parser.add_argument('--json', help='write the report here')
-    parser.add_argument('--world-config', default=os.path.join(share, 'config', 'world.yaml'))
+    parser.add_argument('--world-config', default=os.path.join(share, 'config', 'world_room.yaml'),
+                        help='world the simulation runs (clearance scoring only); default = the '
+                             'navigation launch default')
     parser.add_argument('--config', default=os.path.join(share, 'config', 'truck.yaml'))
     parser.add_argument('--estimate-topic', default='',
                         help='odometry to compare with ground truth, e.g. /odometry/filtered')
