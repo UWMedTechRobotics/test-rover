@@ -5,6 +5,9 @@ Gazebo transport (from the TruckClickToNavigate GUI plugin):
   /truck_nav/click_goal/stop    gz.msgs.Boolean   Stop button
   /truck_nav/click_goal/status  gz.msgs.StringMsg status line shown in the panel (1 Hz + on change)
 
+Arrival heading: candidates are planned with Nav2's planner (Hybrid-A*, no driving) and the
+shortest real path is sent, so the truck does not loop to reach an arbitrary heading.
+
 Sensor-only inputs: the truck pose comes from TF map -> base_link (the EKF on LiDAR odometry +
 BNO055), obstacles from Nav2's LiDAR global costmap. The click is converted to `map` with the
 declared start pose (truck.yaml spawn), the same convention localization uses. No simulator
@@ -19,7 +22,7 @@ from gz.msgs10.boolean_pb2 import Boolean
 from gz.msgs10.stringmsg_pb2 import StringMsg
 from gz.msgs10.vector3d_pb2 import Vector3d
 from gz.transport13 import Node as GzNode
-from nav2_msgs.action import NavigateToPose
+from nav2_msgs.action import ComputePathToPose, NavigateToPose
 from nav_msgs.msg import OccupancyGrid
 from rclpy.action import ActionClient
 from rclpy.clock import Clock, ClockType
@@ -30,7 +33,7 @@ from rclpy.time import Time
 from std_srvs.srv import SetBool
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from .click_geometry import goal_problem, world_to_map
+from .click_geometry import best_arrival_heading, goal_problem, world_to_map
 
 GZ_PREFIX = '/truck_nav/click_goal'
 NAV_RESULT = {4: 'arrived', 5: 'cancelled', 6: 'aborted by Nav2'}
@@ -44,10 +47,14 @@ class ClickGoal(Node):
                       float(p('start_yaw', 0.0)))
         self.costmap_topic = p('costmap_topic', '/global_costmap/costmap')
         self.clearance = float(p('goal_clearance', 0.08))
+        self.turning_radius = float(p('min_turning_radius', 0.40))
+        self.footprint = tuple(float(v) for v in p('footprint', [-0.04, 0.23, 0.09]))
         self.events = queue.Queue(maxsize=16)
         self.tf = Buffer()
         self.tf_listener = TransformListener(self.tf, self)
         self.action = ActionClient(self, NavigateToPose, '/navigate_to_pose')
+        self.planner = ActionClient(self, ComputePathToPose, '/compute_path_to_pose')
+        self.planner_id = p('planner_id', 'GridBased')
         self.arm = self.create_client(SetBool, '/nav/arm')
         self.grid = None
         self.goal_handle = None
@@ -100,7 +107,7 @@ class ClickGoal(Node):
         self.status_pub.publish(StringMsg(data=self.text))
 
     def truck_pose(self):
-        """(x, y) of base_link in map from localization TF, or None if unavailable/stale."""
+        """(x, y, yaw) of base_link in map from localization TF, or None if unavailable/stale."""
         try:
             t = self.tf.lookup_transform('map', 'base_link', Time())
         except TransformException:
@@ -108,7 +115,9 @@ class ClickGoal(Node):
         age = (self.get_clock().now() - Time.from_msg(t.header.stamp)).nanoseconds * 1e-9
         if age > 1.0:
             return None
-        return t.transform.translation.x, t.transform.translation.y
+        q = t.transform.rotation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        return t.transform.translation.x, t.transform.translation.y, yaw
 
     def tick(self):
         try:
@@ -142,42 +151,95 @@ class ClickGoal(Node):
             self.status(f'Rejected {where}: LiDAR costmap not received yet.')
             return
         info = self.grid.info
-        problem = goal_problem(dict(origin_x=info.origin.position.x,
-                                    origin_y=info.origin.position.y,
-                                    resolution=info.resolution, width=info.width,
-                                    height=info.height, data=self.grid.data),
-                               x, y, self.clearance)
+        grid = dict(origin_x=info.origin.position.x, origin_y=info.origin.position.y,
+                    resolution=info.resolution, width=info.width, height=info.height,
+                    data=self.grid.data)
+        problem = goal_problem(grid, x, y, self.clearance)
         if problem:
             self.status(f'Rejected {where}: {problem}.')
             return
         if not self.action.server_is_ready() or not self.arm.service_is_ready():
             self.status(f'Rejected {where}: Nav2 or the arming service is not available.')
             return
+        if not self.planner.server_is_ready():
+            self.status(f'Rejected {where}: the Nav2 planner is not available.')
+            return
+        # Arrival heading candidates: the Dubins-best heading (shortest forward-only path, free
+        # footprint at the goal) plus every 45 deg. Each is planned with Hybrid-A* and the
+        # shortest real path wins. A fixed heading forced loops or made goals unreachable.
+        best = best_arrival_heading(pose, (x, y), self.turning_radius, grid, self.footprint)
+        headings = [best] + [h for h in (math.radians(d) for d in range(-180, 180, 45))
+                             if abs(math.remainder(h - best, 2 * math.pi)) > math.radians(10)]
         self.generation += 1
         generation = self.generation
         self.busy = True
         if self.goal_handle:
+            # Cancel first: the planner serves one request at a time, so planning candidates
+            # while the navigator is replanning would interrupt it.
             previous, self.goal_handle = self.goal_handle, None
             previous.cancel_goal_async().add_done_callback(
-                lambda f: self.after_cancel(f, x, y, pose, generation))
+                lambda f: self.after_cancel(f, x, y, headings, generation))
         else:
-            self.request(x, y, pose, generation)
+            self.choose_heading(x, y, headings, [], generation)
 
-    def after_cancel(self, future, x, y, pose, generation):
+    def after_cancel(self, future, x, y, headings, generation):
         if generation != self.generation:
             return
         if not future.result().goals_canceling:
             self.busy = False
             self.status('Could not cancel the previous goal. Press Stop truck, then click again.')
             return
-        self.request(x, y, pose, generation)
+        self.choose_heading(x, y, headings, [], generation)
 
-    def request(self, x, y, pose, generation):
+    def choose_heading(self, x, y, headings, results, generation):
+        """Plan each candidate heading in turn (async); then drive the shortest one."""
+        if generation != self.generation:
+            return
+        if len(results) < len(headings):
+            yaw = headings[len(results)]
+            if not results:
+                self.status(f'Destination ({x:.2f}, {y:.2f}) m: planning {len(headings)} arrival headings...')
+            goal = ComputePathToPose.Goal()
+            goal.goal.header.frame_id = 'map'
+            goal.goal.pose.position.x, goal.goal.pose.position.y = x, y
+            goal.goal.pose.orientation.z, goal.goal.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+            goal.planner_id = self.planner_id
+            goal.use_start = False
+
+            def done(handle_future):
+                handle = handle_future.result()
+                if not handle.accepted:
+                    results.append(math.inf)
+                    self.choose_heading(x, y, headings, results, generation)
+                    return
+                handle.get_result_async().add_done_callback(lambda f: finished(f))
+
+            def finished(result_future):
+                poses = result_future.result().result.path.poses
+                length = sum(math.hypot(b.pose.position.x - a.pose.position.x,
+                                        b.pose.position.y - a.pose.position.y)
+                             for a, b in zip(poses, poses[1:])) if poses else math.inf
+                results.append(length)
+                self.choose_heading(x, y, headings, results, generation)
+
+            self.planner.send_goal_async(goal).add_done_callback(done)
+            return
+        length, yaw = min(zip(results, headings))
+        if not math.isfinite(length):
+            self.busy = False
+            self.status(f'Rejected ({x:.2f}, {y:.2f}) m: no forward-only path found from here '
+                        f'(tried {len(headings)} arrival headings). Try a goal with more room.')
+            return
+        self.get_logger().info(f'Heading {math.degrees(yaw):.0f} deg, path {length:.2f} m '
+                               f'(candidates: {[round(v, 2) for v in results]})')
+        self.request(x, y, yaw, generation)
+
+    def request(self, x, y, yaw, generation):
         self.status(f'Destination ({x:.2f}, {y:.2f}) m: arming...')
         self.arm.call_async(SetBool.Request(data=True)).add_done_callback(
-            lambda f: self.armed(f, x, y, pose, generation))
+            lambda f: self.armed(f, x, y, yaw, generation))
 
-    def armed(self, future, x, y, pose, generation):
+    def armed(self, future, x, y, yaw, generation):
         if generation != self.generation:
             self.arm.call_async(SetBool.Request(data=False))  # Stop pressed while arming.
             return
@@ -190,7 +252,6 @@ class ClickGoal(Node):
         goal.pose.header.frame_id = 'map'
         goal.pose.header.stamp = self.get_clock().now().to_msg()
         goal.pose.pose.position.x, goal.pose.pose.position.y = x, y
-        yaw = math.atan2(y - pose[1], x - pose[0])  # arrive heading away from the start point
         goal.pose.pose.orientation.z, goal.pose.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
         self.action.send_goal_async(goal, feedback_callback=self.on_feedback).add_done_callback(
             lambda f: self.accepted(f, x, y, generation))

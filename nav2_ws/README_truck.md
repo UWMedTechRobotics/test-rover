@@ -145,7 +145,13 @@ Check `max_abs_y_m` (it must leave the centre line by more than 0.226 m to clear
 - **Planner:** Smac Hybrid-A*, DUBIN (forward only), minimum turning radius 0.40 m. The geometric
   radius is L / tan(30 deg) = 0.19 / 0.577 = 0.33 m, but Gazebo's AckermannSteering clamps
   commands to L / sin(30 deg) = 0.38 m, plus 5 % margin.
-- **Controller:** Regulated Pure Pursuit, 0.3 m/s, no reversing, no rotate-in-place.
+- **Controller:** Regulated Pure Pursuit, 0.3 m/s, no reversing, no rotate-in-place. Lookahead
+  0.25-0.5 m (was 0.35-0.8): a longer one cut corners into obstacles and aborted with
+  "collision ahead". MPPI (Ackermann model) was tried and rejected: untuned, it drifted into a
+  cone on the first goal.
+- **Replanning** (`behavior_trees/to_pose.xml`): every 3 s from the current pose, or at once when
+  the goal changes or the path is blocked. On failure it replans up to 3 more times. The costmaps
+  are never cleared: the forward-only LiDAR would not see cleared side/rear obstacles again.
 - **Safety gate** (`cmd_gate`, adapted from the boat's thrust adapter): Nav2 publishes
   `/nav/cmd_vel`; only the gate drives `/cmd_vel`. It starts disarmed, and `/nav/arm` needs fresh
   pose and LiDAR plus three good clouds and one second of stable inputs. Stale pose (0.5 s),
@@ -230,6 +236,12 @@ boat's version). The bridge node (`click_goal`) starts automatically with `truck
 3. Read the status line: the destination, `Driving to ... m to go`, then `SUCCESS` or
    `FAILED ... (why)`. Rejected clicks say why. Arrival and failure disarm the truck.
 4. A new click cancels the current goal and replaces it. **Stop truck** cancels and disarms.
+
+Arrival heading: a forward-only truck has to loop to reach an arbitrary heading. The bridge asks
+the Nav2 planner (Hybrid-A*, planning only) for paths at 8-9 arrival headings: the shortest
+forward-only (Dubins) heading whose footprint fits at the goal, plus every 45 deg. It sends the
+goal with the shortest real path. A click with no path at any heading is rejected ("no
+forward-only path found from here").
 
 How it works: the plugin intersects the camera ray with the ground plane z = 0 and publishes the
 world point. The bridge converts it to `map` with the start pose from `truck.yaml` (`spawn`),

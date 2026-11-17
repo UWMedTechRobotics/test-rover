@@ -87,7 +87,9 @@ def launch_setup(context):
                                 'use_sim_time': True,
                                 # Same convention as localization: map = the declared start pose.
                                 'start_x': float(spawn['x']), 'start_y': float(spawn['y']),
-                                'start_yaw': math.radians(float(spawn['yaw_deg']))}]))
+                                'start_yaw': math.radians(float(spawn['yaw_deg'])),
+                                'footprint': [x_min - pad, x_max + pad, half_width + pad],
+                                'min_turning_radius': 0.40}]))
     if value('rviz').lower() == 'true':
         actions.append(Node(package='rviz2', executable='rviz2', output='log',
                             arguments=['-d', os.path.join(share, 'rviz', 'navigation.rviz')],

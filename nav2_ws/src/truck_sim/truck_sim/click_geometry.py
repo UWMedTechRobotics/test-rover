@@ -43,3 +43,87 @@ def goal_problem(grid, x, y, clearance=0.08):
                     and data[j * width + i] >= INSCRIBED):
                 return 'too close to an obstacle seen by the LiDAR'
     return ''
+
+
+def _mod2pi(a):
+    return a % (2 * math.pi)
+
+
+def dubins_length(start, goal, radius):
+    """Shortest forward-only path length (Dubins: 6 words) from start to goal, ignoring obstacles.
+
+    start, goal: (x, y, yaw). Returns metres. Used to choose an arrival heading that does not
+    force the truck into a loop.
+    """
+    dx, dy = goal[0] - start[0], goal[1] - start[1]
+    d = math.hypot(dx, dy) / radius
+    theta = math.atan2(dy, dx) if d > 1e-9 else 0.0
+    a, b = _mod2pi(start[2] - theta), _mod2pi(goal[2] - theta)
+    sa, sb, ca, cb, cab = math.sin(a), math.sin(b), math.cos(a), math.cos(b), math.cos(a - b)
+    best = math.inf
+    p2 = 2 + d * d - 2 * cab + 2 * d * (sa - sb)  # LSL
+    if p2 >= -1e-9:
+        tmp = math.atan2(cb - ca, d + sa - sb)
+        best = min(best, _mod2pi(-a + tmp) + math.sqrt(max(p2, 0.0)) + _mod2pi(b - tmp))
+    p2 = 2 + d * d - 2 * cab + 2 * d * (sb - sa)  # RSR
+    if p2 >= -1e-9:
+        tmp = math.atan2(ca - cb, d - sa + sb)
+        best = min(best, _mod2pi(a - tmp) + math.sqrt(max(p2, 0.0)) + _mod2pi(-b + tmp))
+    p2 = -2 + d * d + 2 * cab + 2 * d * (sa + sb)  # LSR
+    if p2 >= -1e-9:
+        p = math.sqrt(max(p2, 0.0))
+        tmp = math.atan2(-ca - cb, d + sa + sb) - math.atan2(-2.0, p)
+        best = min(best, _mod2pi(-a + tmp) + p + _mod2pi(-b + tmp))
+    p2 = d * d - 2 + 2 * cab - 2 * d * (sa + sb)  # RSL
+    if p2 >= -1e-9:
+        p = math.sqrt(max(p2, 0.0))
+        tmp = math.atan2(ca + cb, d - sa - sb) - math.atan2(2.0, p)
+        best = min(best, _mod2pi(a - tmp) + p + _mod2pi(b - tmp))
+    tmp = (6 - d * d + 2 * cab + 2 * d * (sa - sb)) / 8  # RLR
+    if abs(tmp) <= 1:
+        p = _mod2pi(2 * math.pi - math.acos(tmp))
+        t = _mod2pi(a - math.atan2(ca - cb, d - sa + sb) + p / 2)
+        best = min(best, t + p + _mod2pi(a - b - t + p))
+    tmp = (6 - d * d + 2 * cab + 2 * d * (sb - sa)) / 8  # LRL
+    if abs(tmp) <= 1:
+        p = _mod2pi(2 * math.pi - math.acos(tmp))
+        t = _mod2pi(-a - math.atan2(ca - cb, d + sa - sb) + p / 2)
+        best = min(best, t + p + _mod2pi(b - a - t + p))
+    return best * radius
+
+
+def footprint_free(grid, x, y, yaw, footprint):
+    """True when the truck rectangle (x_min, x_max, half_width in base_link) at (x, y, yaw)
+    touches no lethal/inscribed or unknown cell and stays inside the grid."""
+    x_min, x_max, half = footprint
+    res = grid['resolution']
+    step = res / 2
+    c, s = math.cos(yaw), math.sin(yaw)
+    nx, ny = int(math.ceil((x_max - x_min) / step)) + 1, int(math.ceil(2 * half / step)) + 1
+    for i in range(nx):
+        bx = x_min + (x_max - x_min) * i / (nx - 1)
+        for j in range(ny):
+            by = -half + 2 * half * j / (ny - 1)
+            px, py = x + c * bx - s * by, y + s * bx + c * by
+            ix = math.floor((px - grid['origin_x']) / res)
+            iy = math.floor((py - grid['origin_y']) / res)
+            if not (0 <= ix < grid['width'] and 0 <= iy < grid['height']):
+                return False
+            value = grid['data'][iy * grid['width'] + ix]
+            if value < 0 or value >= INSCRIBED:
+                return False
+    return True
+
+
+def best_arrival_heading(start, goal_xy, radius, grid=None, footprint=None, steps=72):
+    """Arrival yaw with the shortest Dubins path from start whose footprint at the goal is free.
+
+    Falls back to the shortest path overall when no heading is free (the planner then decides).
+    """
+    candidates = sorted((dubins_length(start, (*goal_xy, yaw), radius), yaw)
+                        for yaw in (2 * math.pi * k / steps - math.pi for k in range(steps)))
+    if grid is not None and footprint is not None:
+        for _, yaw in candidates:
+            if footprint_free(grid, goal_xy[0], goal_xy[1], yaw, footprint):
+                return yaw
+    return candidates[0][1]

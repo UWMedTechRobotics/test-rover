@@ -1,18 +1,30 @@
 <root BTCPP_format="4" main_tree_to_execute="MainTree">
-  <!-- Plan at 1 Hz and follow. If planning or following fails (e.g. RPP "collision ahead"),
-       clear both costmaps and try again from where the truck is, up to 4 times in total. -->
+  <!-- Replan (from the truck's current pose) every 3 s, or at once when the goal changes or the
+       path is blocked (IsPathValid). The periodic replan picks up obstacles the forward-only
+       LiDAR sees on the way.
+       If following or planning fails, replan up to 3 more times. The costmaps are NOT cleared:
+       the D1R only looks forward, so cleared obstacles beside and behind the truck would never
+       be seen again. -->
   <BehaviorTree ID="MainTree">
     <RecoveryNode number_of_retries="3" name="NavigateRecovery">
       <PipelineSequence name="PlanAndFollow">
-        <RateController hz="1.0">
-          <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+        <RateController hz="2.0">
+          <Fallback name="ReplanIfNeeded">
+            <ReactiveSequence>
+              <Inverter>
+                <PathExpiringTimer seconds="3" path="{path}"/>
+              </Inverter>
+              <Inverter>
+                <GlobalUpdatedGoal/>
+              </Inverter>
+              <IsPathValid path="{path}"/>
+            </ReactiveSequence>
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+          </Fallback>
         </RateController>
         <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="goal_checker"/>
       </PipelineSequence>
-      <Sequence name="ClearCostmaps">
-        <ClearEntireCostmap name="ClearLocal" service_name="local_costmap/clear_entirely_local_costmap"/>
-        <ClearEntireCostmap name="ClearGlobal" service_name="global_costmap/clear_entirely_global_costmap"/>
-      </Sequence>
+      <ComputePathToPose name="ReplanFromHere" goal="{goal}" path="{path}" planner_id="GridBased"/>
     </RecoveryNode>
   </BehaviorTree>
 </root>

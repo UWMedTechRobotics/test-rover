@@ -1,5 +1,44 @@
 # Truck simulation progress
 
+## 2026-11-16 (evening): failed goals and loops
+
+Reported: some clicks "failed to reach", and the truck looped before going somewhere.
+Causes found in the logs and with planning-only requests (`ComputePathToPose`, no driving):
+
+| Cause | Evidence | Fix |
+|---|---|---|
+| Fixed arrival heading (pointing from truck to goal) | Forward-only truck with 0.40 m turning radius must loop to reach it; from (2.67, -0.05), goal (0.46, 0.24) at 180 deg: no path, at 7 of 8 other headings: 4.8-5.8 m paths in 0.02 s | Click bridge plans 8-9 headings (Dubins-best + every 45 deg) and sends the shortest real path |
+| Replanning every 1 s | Hybrid-A* returned different paths each time | Replan every 3 s, or when the goal changes / path is blocked |
+| Recovery cleared both costmaps | Forward-only LiDAR never re-sees cleared side/rear obstacles; plans then ran through them | No clearing; recovery = replan from the current pose |
+| Planning once only (tried in between) | Paths planned before obstacles were seen; RPP "collision ahead" | Periodic replanning (above) |
+| RPP cutting corners | "collision ahead" aborts near obstacles | Lookahead 0.25-0.5 m (was 0.35-0.8) |
+
+MPPI (Ackermann model) was tried instead of RPP and rejected: untuned, it drifted into cone_low
+on the first goal and wedged the truck where no forward path existed (0/8 goals).
+
+Evaluation: the same 8 clicks in sequence from a fresh start (room world, sensors only), sent
+like the GUI plugin; "driven / shortest" = ground-truth distance driven / shortest forward-only
+path (1.0 = no detour); measurement only.
+
+| Version | Reached | Driven / shortest on successes |
+|---|---|---|
+| Before (fixed heading, 1 Hz replanning, costmap clearing) | user's run: 2 of 4 | not measured; loops reported |
+| Dubins heading + replan only if invalid | 4/8 | 1.0-1.4 |
+| + planner-chosen heading | 2/8 (stale paths -> "collision ahead") | 1.1-1.4 |
+| + MPPI | 0/8 | - |
+| **Planner-chosen heading + 3 s replanning + short RPP lookahead (committed)** | **5/8** | 1.0-1.6, one 2.2 (localization drift) |
+
+The three remaining failures:
+1. Goal (1.22, -0.51), 0.22 m from cone_low: the truck got within 0.12 m (true), then RPP
+   "collision ahead" and the replan said "Start occupied" (footprint touching the inflated cone).
+2. and 3. After the drive to (1.00, -1.50) along the right wall, localization had drifted
+   2.9 m (truth (-0.53, -1.55), estimate (2.38, -2.26)), so the next goals were planned from a
+   wrong place and failed. With mostly one flat wall in view, KISS-ICP cannot tell sliding along
+   it (the same degeneracy as the floor). Not fixed.
+
+Open decisions: allow reversing (the real truck can; the D1R cannot see behind, so reversing would
+rely on the remembered costmap), and handle single-wall degeneracy in localization.
+
 ## 2026-11-16 (later): sensors-only localization fixed
 
 The first cheat-free test failed because KISS-ICP never registered translation. Diagnosed on
