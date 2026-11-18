@@ -1,5 +1,28 @@
 # Truck simulation progress
 
+## 2026-11-18 (evening): hand testing, stuck BackUp, 2D local costmap
+
+Hand test (user dragging the box in Gazebo) found two failures:
+1. **Truck pinned near a wall, "Start occupied"**: the estimate was 1.1 m off (estimate
+   (1.39, 2.35), truth (0.40, 1.93)). Not recorded, cause unknown (candidates: the box dragged
+   near the truck corrupting the scan-to-map odometry, or single-wall degeneracy). A recorded
+   second session (8 min, box dragged around) stayed within 0.082 m.
+2. **Box 11 cm ahead of the front corner**: the first BackUp worked, then the recovery cleared the
+   local costmap; that erased the free space behind (never seen again by the forward LiDAR), so
+   every later BackUp refused ("Collision Ahead - Exiting DriveOnHeading") and the goal aborted.
+
+Fix: the local costmap is now a 2D ObstacleLayer (clear along rays, then re-mark the same scan),
+which removes a crossing obstacle's ghost track by itself, and the recovery no longer clears any
+costmap. The global costmap stays 3D. Gate approach stop: pairs with an odometry jump (> 0.6 m/s,
+> 3 rad/s) or closing > 4 m/s are ignored, after one unexplained stop (closing 5.4 m/s at 0.22 m)
+in a static run; it did not recur in 2 recorded reruns, so the guard is a precaution, not a
+confirmed fix.
+
+Results: boxed case 2/2 reached; walker 1.2 m/s 2/2 reached with the truck stopped (0-0.05 m/s);
+pop-in 0.35 m, pop-in 0.8 m, crossing 0.4 m/s, ghost: reached. Static 8-click: 8/8 in 3 runs
+(one false approach stop in total, before the guard), localization max 0.08-0.25 m.
+Unit tests: 57 passed. Also: `TRUCK_GUI_GPU=NVIDIA` option for the Gazebo window scripts.
+
 ## 2026-11-18 (later): moving obstacles
 
 Test with a Gazebo-moved 0.3 x 0.3 x 0.5 m box (truck sees it via LiDAR only; ground truth only

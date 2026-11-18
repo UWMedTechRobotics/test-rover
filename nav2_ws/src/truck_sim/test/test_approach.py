@@ -69,3 +69,13 @@ def test_obstacle_entering_the_field_of_view_is_not_an_approach():
     b0 = b0[in_fov(b0, LIDAR, FOV, 30)]
     b1 = b1[in_fov(b1, LIDAR, FOV, 30)]
     assert not approaching_obstacle(b0, p0, b1, p1, 0.1, FOOT, LIDAR, FOV)[0]
+
+
+def test_odometry_jump_or_implausible_speed_is_ignored():
+    p0 = (0.0, 0.0, 0.0)
+    world = box(1.0, 0.5)
+    jumped = (0.3, 0.0, 0.0)  # 3 m/s in one scan: localization jump, not real motion
+    # the box did not move and the points did not change, but the pose jumped 0.3 m
+    assert not approaching_obstacle(to_base(world, p0), p0, to_base(world, p0), jumped, 0.1, FOOT, LIDAR, FOV)[0]
+    # 6 m/s closing (0.6 m in one scan) is treated as a glitch
+    assert not approaching_obstacle(box(1.2, 0.0), p0, box(0.6, 0.0), p0, 0.1, FOOT, LIDAR, FOV)[0]

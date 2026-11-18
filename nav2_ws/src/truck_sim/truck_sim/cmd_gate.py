@@ -150,8 +150,13 @@ class CmdGate(Node):
         self.approach_count = self.approach_count + 1 if hit else 0
         if self.approach_count >= self.approach_confirm:
             self.approach_until = time.monotonic() + self.approach_hold
+            dt = stamp - previous[0]
+            own = (math.hypot(current[2][0] - previous[2][0], current[2][1] - previous[2][1]) / dt,
+                   (current[2][2] - previous[2][2]) / dt)
             self.approach_info = dict(closing_speed=round(closing, 2), time_to_contact=round(ttc, 2),
-                                      distance=round(distance, 2))
+                                      distance=round(distance, 2), own_speed=round(own[0], 2),
+                                      own_yaw_rate=round(own[1], 2), dt=round(dt, 3),
+                                      points=(len(previous[1]), len(current[1])))
             self.get_logger().warn(f'Approaching obstacle: {self.approach_info}; stopping',
                                    throttle_duration_sec=1.0)
 

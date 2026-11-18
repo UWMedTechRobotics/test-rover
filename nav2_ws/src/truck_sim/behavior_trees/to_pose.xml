@@ -13,10 +13,7 @@
        Recovery (up to 5 times), e.g. after "collision ahead" when something appeared close in
        front: wait 2 s (a passer-by may clear); back up 0.25 m (BackUp, checked against the local
        costmap's memory of the free space behind; through the safety gate, which refuses it with
-       reverse:=false, then it just times out); clear the LOCAL costmap (3x3 m, collision checks
-       only: something that crossed in front leaves its whole track marked above the LiDAR's
-       height, where no ray clears it; cleared before backing up, the space behind becomes
-       unknown and BackUp refuses); replan forward first.
+       reverse:=false, then it just times out); replan forward first.
        Reeds-Shepp search on every plan added 5-10 cm reverse jogs at the start of ordinary
        paths (not removed by reverse_penalty up to 30), hence forward first. -->
   <BehaviorTree ID="MainTree">
@@ -54,7 +51,6 @@
         <ForceSuccess>
           <BackUp backup_dist="0.25" backup_speed="0.1" time_allowance="6.0"/>
         </ForceSuccess>
-        <ClearEntireCostmap name="ClearLocalCostmap" service_name="local_costmap/clear_entirely_local_costmap"/>
         <Fallback>
           <Sequence>
             <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>

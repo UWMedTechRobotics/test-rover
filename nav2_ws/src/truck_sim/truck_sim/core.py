@@ -140,7 +140,8 @@ def relative_pose(a, b):
 
 def approaching_obstacle(prev_xy, prev_pose, cur_xy, cur_pose, dt, footprint, lidar_xy_yaw,
                          half_fov, watch_range=1.0, min_closing_speed=0.4, max_time_to_contact=1.0,
-                         sectors=16, fov_margin=math.radians(8.0)):
+                         sectors=16, fov_margin=math.radians(8.0), max_closing_speed=4.0,
+                         max_own_speed=0.6, max_own_yaw_rate=3.0):
     """Something closing in on the truck faster than the truck's own motion explains.
 
     prev_xy, cur_xy: obstacle points (base_link x, y) of two consecutive scans; prev_pose,
@@ -148,9 +149,15 @@ def approaching_obstacle(prev_xy, prev_pose, cur_xy, cur_pose, dt, footprint, li
     into the current base_link frame, so a static obstacle keeps its distance whatever the truck
     does; only points the LiDAR could also see in the previous scan are compared (an obstacle
     coming into view at the edge of the field of view is not an approach).
+    Implausible pairs are skipped: the truck's own odometry moving faster than max_own_speed /
+    max_own_yaw_rate (a localization jump would fake an approach), and closing speeds above
+    max_closing_speed (treated as a glitch; the swept-footprint stop still covers the path).
     Returns (detected, worst closing speed m/s, time to contact s, distance m).
     """
     if dt <= 1e-3:
+        return False, 0.0, math.inf, math.inf
+    own = relative_pose(prev_pose, cur_pose)
+    if math.hypot(own[0], own[1]) / dt > max_own_speed or abs(own[2]) / dt > max_own_yaw_rate:
         return False, 0.0, math.inf, math.inf
     # previous points -> current base_link
     rel = relative_pose(cur_pose, prev_pose)
@@ -170,7 +177,7 @@ def approaching_obstacle(prev_xy, prev_pose, cur_xy, cur_pose, dt, footprint, li
         if closing <= 0.0:
             continue
         ttc = n / closing
-        hit = closing > min_closing_speed and ttc < max_time_to_contact
+        hit = min_closing_speed < closing <= max_closing_speed and ttc < max_time_to_contact
         if hit and (not best[0] or ttc < best[2]) or not best[0] and closing > best[1]:
             best = (hit, closing, ttc, n)
     return best

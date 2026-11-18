@@ -150,11 +150,15 @@ Check `max_abs_y_m` (it must leave the centre line by more than 0.226 m to clear
   a fixed planning area): the operator's planning area from `config/planning_area.yaml`, with an
   occupied border and no obstacles. It is **not** read from the world file. Obstacles come only
   from the LiDAR.
-- **Costmaps:** a 3D VoxelLayer on `/lidar/points`. Marking uses returns 0.04-0.6 m above the
+- **Costmaps:** obstacle layers on `/lidar/points`. Marking uses returns 0.04-0.6 m above the
   floor (floor noise near the truck reaches 2.7 cm). Clearing uses rays, including rays to the
   floor, so free space is cleared only where the forward-only D1R actually looks. Obstacles
-  behind or beside the truck are never cleared. In 3D, a ray passing *over* a low box does not erase
-  it. Local costmap: 3 x 3 m rolling, 5 cm cells. Global costmap: the planning area, 5 cm cells. Inflation
+  behind or beside the truck are never cleared. The **global** (planning) costmap is a 3D
+  VoxelLayer: a ray passing *over* a low box does not erase it. The **local** costmap (3 x 3 m
+  rolling, used for the controller's and BackUp's collision checks) is a 2D ObstacleLayer: each
+  update clears along rays, then re-marks the same scan's returns, so anything still in view stays
+  marked. It is 2D because in 3D a box that crossed in front left its whole track marked above
+  LiDAR height, where no ray could clear it (the truck then refused to drive on). Local: 5 cm cells. Global costmap: the planning area, 5 cm cells. Inflation
   radius 0.30 m (just over the footprint's 0.24 m circumscribed radius), cost scaling 10.
 - **Planner:** Smac Hybrid-A*, two instances. `GridBased` (DUBIN, forward only) is always tried
   first. `GridBasedReverse` (REEDS_SHEPP, reverse costs 3x) is used only when no forward path
@@ -176,11 +180,10 @@ Check `max_abs_y_m` (it must leave the centre line by more than 0.226 m to clear
   remembers which planner made the path and picks the matching controller. If following fails
   (e.g. "collision ahead" when something appeared close in front), it recovers up to 5 times:
   wait 2 s, back up 0.25 m at 0.1 m/s (Nav2 `behavior_server` BackUp, through the gate; with
-  `reverse:=false` the gate refuses and it just times out), clear the **local** costmap, then
-  replan forward first. The local costmap (3 x 3 m) is only used for collision checks; clearing
-  it removes "ghost" marks left above LiDAR height by something that crossed in front. The
-  **global** costmap is never cleared: the forward-only LiDAR would not see cleared side/rear
-  obstacles again.
+  `reverse:=false` the gate refuses and it just times out), then replan forward first. No
+  costmap is cleared: clearing the local one (tried) also erased the memory of the free floor
+  behind the truck, which the LiDAR never sees again, so every later BackUp refused and the truck
+  stayed stuck. The global costmap is never cleared either.
 - **Safety gate** (`cmd_gate`, adapted from the boat's thrust adapter): Nav2 publishes
   `/nav/cmd_vel`; only the gate drives `/cmd_vel`. It starts disarmed, and `/nav/arm` needs fresh
   pose and LiDAR plus three good clouds and one second of stable inputs. Stale pose (0.5 s),
@@ -191,6 +194,8 @@ Check `max_abs_y_m` (it must leave the centre line by more than 0.226 m to clear
   consecutive scans are compared in 16 directions around the footprint, with the truck's own
   motion (EKF odometry) removed, and the truck stops for 1 s if something within 1 m closes in
   faster than 0.4 m/s with under 1 s to contact (2 scans in a row; `approach_*` in `nav2.yaml`).
+  Scan pairs where the truck's own odometry jumped (over 0.6 m/s or 3 rad/s) or the closing speed
+  is implausible (over 4 m/s) are ignored.
   Static obstacles never trigger it (0 stops in the 8-click test); obstacles coming into view at
   the edge of the 140 deg field of view are ignored, not mistaken for approaching. It caps speed at 0.3 m/s and limits curvature
   to 1 / 0.40 m. Status: `ros2 topic echo /nav/safety_status`. While disarmed the gate is silent,
@@ -276,7 +281,7 @@ boat's version). The bridge node (`click_goal`) starts automatically with `truck
 | Terminal | Paste | Wait for / do |
 |---|---|---|
 | 1. Simulation + Nav2 | `cd ~/mtr-lidar-starter && bash nav2_ws/truck_nav_run.sh` | `Managed nodes are active` |
-| 2. Gazebo window | `cd ~/mtr-lidar-starter && bash nav2_ws/truck_click_viewer.sh` | Builds the plugin (first time ~30 s), opens the window on the Intel GPU |
+| 2. Gazebo window | `cd ~/mtr-lidar-starter && bash nav2_ws/truck_click_viewer.sh` | Builds the plugin (first time ~30 s), opens the window on the Intel GPU. Smoother: `TRUCK_GUI_GPU=NVIDIA bash nav2_ws/truck_click_viewer.sh` (ran without crashing on 2026-11-18; Intel stays the default because the boat's GUI used to crash on NVIDIA) |
 
 1. In the **Truck navigation** panel (right-hand dock; scroll the dock if hidden), switch on
    **Click to navigate**. No arming command is needed: each click arms.
@@ -387,11 +392,13 @@ y = 1.5 lane to (5.0, 1.5). (The test script was a development tool and is not i
 
 | Scenario | Before (2026-11-18 morning) | Now |
 |---|---|---|
-| Box appears 0.8 m ahead | reached, 0.34 m gap | reached, 0.25 m gap |
-| Box appears 0.35 m ahead | gate stopped (0.24 m gap), then Nav2 gave up | stopped, waited, backed up, reached (0.15 m gap) |
-| Box crosses 1.6 m ahead at 0.4 m/s | reached, 0.27 m gap | approach stop, reached (0.15 m gap) |
-| Box walks into the path at 1.2 m/s, aimed at the truck | **hit at full speed (0.3 m/s)** | truck **stopped (0 m/s)** before the box reached it; goal reached (3 runs) |
-| Box vanishes while the truck is beside it | old spot stays marked (15/25 cells) | unchanged (18/25): routed around it |
+| Box appears 0.8 m ahead | reached, 0.34 m gap | reached, 0.29 m gap |
+| Box appears 0.35 m ahead | gate stopped (0.24 m gap), then Nav2 gave up | stopped, waited, backed up, reached (0.16 m gap) |
+| Box crosses 1.6 m ahead at 0.4 m/s | reached, 0.27 m gap | reached, 0.29 m gap |
+| Box walks into the path at 1.2 m/s, aimed at the truck | **hit at full speed (0.3 m/s)** | truck stopped (0-0.05 m/s) when the box reached it; goal reached (5 runs over the day's versions) |
+| Box 11 cm ahead of the truck's front corner, goal to the other side (found by hand testing) | stuck: BackUp refused after the first try, goal aborted | reached (0.15 m gap, 2 runs) |
+| Box vanishes while the truck is beside it | old spot stays marked (15/25 cells) | still marked (10/25): routed around it |
+| Static 8-click test | - | 8/8 in 4 runs; one false approach stop in 32 goals (cause not confirmed; plausibility guards added after) |
 
 A box aimed at the truck still touches it: the truck can only stop, not dodge. What is not
 handled: anything approaching from behind or beside outside the 140 deg view; ghosts in the
