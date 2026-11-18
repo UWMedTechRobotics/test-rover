@@ -1,0 +1,23 @@
+# LiDAR odometry (truck_sim/lidar_odometry.py) for localization:=sensors. Starting values.
+lidar_odometry:
+  ros__parameters:
+    backend: gicp                       # gicp (VGICP, small_gicp) or kiss (KISS-ICP, for comparison)
+    input_topic: /lidar/points          # self-filtered cloud, lidar_link
+    output_topic: /lidar_odom           # nav_msgs/Odometry odom -> base_link (no TF; the EKF owns TF)
+    tracking_topic: /lidar_odom/tracking
+    max_range: 10.0                     # m; returns beyond this are ignored for registration
+    min_range: 0.1
+    min_height: 0.04                    # m in base_link: drop floor returns (same band as the costmaps)
+    min_points: 20                      # fewer points above the floor -> hold the last pose, tracking=false
+    pose_covariance_xy_yaw: [1.0e-4, 1.0e-4, 4.0e-4]   # variances for x, y (m^2) and yaw (rad^2)
+    # VGICP: scan downsampling, map voxel and max point-to-surface match distance. Offline on the
+    # recorded room drives voxel 0.05-0.2 m all gave 2-3 mm mean error.
+    gicp.downsampling: 0.05
+    gicp.voxel: 0.1
+    gicp.max_correspondence: 0.3
+    gicp.num_threads: 2
+    # KISS-ICP (backend kiss). Its defaults target 100 m car LiDARs; much finer here.
+    kiss.voxel_size: 0.05
+    kiss.max_points_per_voxel: 20
+    kiss.initial_threshold: 0.5
+    kiss.min_motion_threshold: 0.02

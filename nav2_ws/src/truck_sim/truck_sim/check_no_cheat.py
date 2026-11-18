@@ -15,7 +15,6 @@ import re
 import sys
 import time
 
-import rclpy
 
 FORBIDDEN_TOPICS = [
     r'^/ground_truth(/.*)?$',
@@ -29,7 +28,7 @@ TF_PUBLISHERS = {
     '/tf': {'ekf_filter_node', 'robot_state_publisher'},
     '/tf_static': {'robot_state_publisher', 'static_transform_publisher'},
 }
-REQUIRED_NODES = {'ekf_filter_node', 'kiss_odometry', 'truck_cmd_gate', 'controller_server',
+REQUIRED_NODES = {'ekf_filter_node', 'lidar_odometry', 'truck_cmd_gate', 'controller_server',
                   'planner_server', 'bt_navigator'}
 
 
@@ -58,16 +57,8 @@ def bad_tf_publishers(publishers):
                   if base_name(node) not in TF_PUBLISHERS[topic])
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('--wait', type=float, default=3.0, help='graph discovery seconds')
-    args, ros_args = parser.parse_known_args()
-    rclpy.init(args=ros_args)
-    node = rclpy.create_node('check_no_cheat')
-    end = time.monotonic() + args.wait
-    while time.monotonic() < end:
-        rclpy.spin_once(node, timeout_sec=0.1)
-
+def scan(node):
+    """One look at the ROS graph -> (node count, /tf publishers, failure lines)."""
     nodes = node.get_node_names_and_namespaces()
     subscriptions = {}
     for name, namespace in nodes:
@@ -86,8 +77,30 @@ def main():
                  for r in sorted(REQUIRED_NODES - present)]
     if 'ground_truth_localization' in present:
         failures.append('ground_truth_localization is running (simulator pose -> TF)')
+    return len(nodes), sorted(set(publishers['/tf'])), failures
 
-    print(f'check_no_cheat: {len(nodes)} nodes, /tf publishers {sorted(set(publishers["/tf"]))}')
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--wait', type=float, default=3.0, help='graph discovery seconds')
+    parser.add_argument('--timeout', type=float, default=15.0,
+                        help='keep rescanning until PASS or this many seconds: right after launch '
+                             'discovery is incomplete (nodes missing, _NODE_NAME_UNKNOWN_)')
+    args, ros_args = parser.parse_known_args()
+    import rclpy  # here, so the pure checks above import without ROS (unit tests)
+    rclpy.init(args=ros_args)
+    node = rclpy.create_node('check_no_cheat')
+    start = time.monotonic()
+    while True:
+        end = time.monotonic() + args.wait
+        while time.monotonic() < end:
+            rclpy.spin_once(node, timeout_sec=0.1)
+        count, tf_publishers, failures = scan(node)
+        if not failures or time.monotonic() - start >= args.timeout:
+            break
+        args.wait = 1.0
+
+    print(f'check_no_cheat: {count} nodes, /tf publishers {tf_publishers}')
     for line in failures:
         print('CHEAT: ' + line)
     print('check_no_cheat: ' + ('FAIL' if failures else 'PASS (sensors only)'))

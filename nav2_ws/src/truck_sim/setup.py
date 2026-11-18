@@ -31,7 +31,7 @@ setup(
         'waypoints = truck_sim.waypoints:main',
         'mission = truck_sim.mission:main',
         'bno055_conditioner = truck_sim.bno055_conditioner:main',
-        'kiss_odometry = truck_sim.kiss_odometry:main',
+        'lidar_odometry = truck_sim.lidar_odometry:main',
         'pose_error = truck_sim.pose_error:main',
         'click_goal = truck_sim.click_goal:main',
         'check_no_cheat = truck_sim.check_no_cheat:main',

@@ -1,6 +1,6 @@
 """Truck simulation + Nav2 + arming gate + Gazebo click bridge. Starts DISARMED.
 
-Default localization:=sensors (KISS-ICP on the D1R + BNO055 EKF). Nothing from the simulator's
+Default localization:=sensors (VGICP LiDAR odometry on the D1R + BNO055 EKF). Nothing from the simulator's
 true state reaches localization, Nav2, the costmaps, the gate or the click bridge; check with
 `ros2 run truck_sim check_no_cheat`. localization:=ground_truth is a CHEATING comparison baseline.
 
@@ -81,7 +81,7 @@ def launch_setup(context):
                             'initially_armed': value('initially_armed').lower() == 'true',
                             **({} if reverse else {'max_reverse_speed': 0.0}),
                             'odom_topic': odom_topic,
-                            # No KISS-ICP in the ground-truth baseline.
+                            # No LiDAR odometry in the ground-truth baseline.
                             'lidar_tracking_topic': '/lidar_odom/tracking' if localization == 'sensors' else '',
                             'footprint': [x_min - pad, x_max + pad, half_width + pad],
                             'mount_xyz': [float(mount['x']), float(mount['y']), float(mount['z'])],
@@ -121,10 +121,10 @@ def generate_launch_description():
         DeclareLaunchArgument('nav2_params', default_value=os.path.join(cfg, 'nav2.yaml')),
         DeclareLaunchArgument('planning_area', default_value=os.path.join(cfg, 'planning_area.yaml'),
                               description='Geofence for the global map, in the map frame'),
-        DeclareLaunchArgument('reverse', default_value='false',
+        DeclareLaunchArgument('reverse', default_value='true',
                               description='Allow reversing (Reeds-Shepp planning, RPP reverse, gate '
-                                          'reverse up to 0.15 m/s). Off until LiDAR localization '
-                                          'handles 3-point turns (see TRUCK_PROGRESS.md)'),
+                                          'reverse up to 0.15 m/s; blind: no LiDAR behind). '
+                                          'false = forward only (Dubins)'),
         DeclareLaunchArgument('click_goal', default_value='true',
                               description='Start the Gazebo click-to-navigate bridge'),
         DeclareLaunchArgument('obstacles', default_value='true'),

@@ -6,13 +6,13 @@ them to the boat. It follows the boat's layout: one headless server terminal, a 
 window on the Intel GPU, an arming gate, and the same LiDAR contract (`/lidar/points`,
 `sensor_msgs/PointCloud2`, `lidar_link`, best-effort sensor-data QoS). Simulation only.
 
-> **Test status (2026-11-16).** Navigation uses **only the LiDAR and the BNO055** (see "How we
-> avoid cheating"). In the walled room world (`world_room.yaml`, the navigation default), five
-> goals passed with sensors-only localization: two `mission` goals and three click goals.
-> Localization error over 7 m of clicks: mean 0.14 m, max 0.32 m. In a fixed sequence of 8 click
-> goals, 5 were reached, driving 1.0-1.6x the shortest possible path. Known failures: goals
-> tight against an obstacle (no reversing) and localization drift when only one wall is in view.
-> That is a handful of runs, not a tuned or repeatability-tested system. In the open
+> **Test status (2026-11-17).** Navigation uses **only the LiDAR and the BNO055** (see "How we
+> avoid cheating"). In the walled room world (`world_room.yaml`, the navigation default), a fixed
+> sequence of 8 click goals was **8/8 reached**, with reversing on (the default) and with
+> `reverse:=false`. Localization error over the 30 m sequence: mean 0.017 m, max 0.057 m
+> (`pose_error`, VGICP LiDAR odometry + BNO055). The truck drove 0.7-1.2x the Dubins
+> forward-only shortest path (under 1.0 where reversing is shorter) and stopped 0.10-0.16 m from
+> each click (goal tolerance). That is one run per setting, not a tuned or repeatability-tested system. In the open
 > `world.yaml` the forward-only LiDAR often sees only floor; the truck then stops
 > (`lidar_odometry_lost`) instead of driving blind. See `TRUCK_PROGRESS.md` (repository root).
 
@@ -35,13 +35,20 @@ source nav2_ws/truck_env.sh   # again, so the new package is found
 With `--symlink-install`, edits to configs, xacro, launch, RViz or Python files only need a
 restart. Unit tests (no simulation needed): `cd nav2_ws/src/truck_sim && python3 -m pytest test`.
 
-### Install KISS-ICP (required: the default localization uses it)
+### Install small_gicp (required: the default localization uses it)
 
-KISS-ICP is not packaged in apt for Jazzy. Install it into a git-ignored folder, which leaves the
-system Python untouched (`--no-deps` keeps the system numpy that ROS uses):
+The LiDAR odometry uses small_gicp (VGICP); it is not packaged in apt for Jazzy. Install it into
+a git-ignored folder, which leaves the system Python untouched (`--no-deps` keeps the system
+numpy that ROS uses):
 
 ```bash
 cd ~/mtr-lidar-starter
+python3 -m pip install --target nav2_ws/.deps/truck_python --no-deps small_gicp==1.0.1
+```
+
+Optional, only for the comparison backend `backend: kiss` in `config/lidar_odometry.yaml`:
+
+```bash
 python3 -m pip install --target nav2_ws/.deps/truck_python --no-deps kiss-icp==1.3.0 \
   "pydantic>=2" pydantic-core annotated-types typing-inspection typing-extensions \
   pydantic-settings python-dotenv pyquaternion natsort tqdm typer click shellingham
@@ -71,8 +78,8 @@ radius, so a turn rate above speed / 0.38 makes no difference.
 
 | Option | Effect |
 |---|---|
-| `reverse:=true` | (`truck_nav_run.sh` only) Allow reversing: Reeds-Shepp planning, RPP follows reverse segments, the gate allows reverse up to 0.15 m/s. Off by default: see Known limits |
-| `localization:=ground_truth` | **Cheating baseline**: drive on the simulator's true pose instead of KISS-ICP + BNO055 (default `sensors`). Comparison only; `check_no_cheat` fails in this mode |
+| `reverse:=false` | (`truck_nav_run.sh` only) Forward only: Dubins planning, RPP and the gate refuse reverse. Default `true`: Reeds-Shepp planning, RPP follows reverse segments, the gate allows reverse up to 0.15 m/s (blind, see Known limits) |
+| `localization:=ground_truth` | **Cheating baseline**: drive on the simulator's true pose instead of LiDAR odometry + BNO055 (default `sensors`). Comparison only; `check_no_cheat` fails in this mode |
 | `lidar_full_res:=true` | 255 x 192 samples (real D1R resolution) instead of 128 x 96 |
 | `payload_mass:=0.8` | Total payload in kg, **including** the 0.22 kg LiDAR |
 | `lidar_pitch_deg:=10` | Tilt the LiDAR down 10 degrees (negative = up) |
@@ -133,7 +140,7 @@ Check `max_abs_y_m` (it must leave the centre line by more than 0.226 m to clear
 
 ### How navigation is set up
 
-- **Localization:** LiDAR odometry (KISS-ICP) + BNO055 in an EKF, see C. `map -> odom` is a
+- **Localization:** LiDAR odometry (VGICP) + BNO055 in an EKF, see C. `map -> odom` is a
   static identity. (`localization:=ground_truth` is the cheating comparison baseline.)
 - **Map:** a bounded free-space map (chosen over a rolling window because it is simpler and gives
   a fixed planning area): the operator's planning area from `config/planning_area.yaml`, with an
@@ -145,10 +152,13 @@ Check `max_abs_y_m` (it must leave the centre line by more than 0.226 m to clear
   behind or beside the truck are never cleared. In 3D, a ray passing *over* a low box does not erase
   it. Local costmap: 3 x 3 m rolling, 5 cm cells. Global costmap: the planning area, 5 cm cells. Inflation
   radius 0.30 m (just over the footprint's 0.24 m circumscribed radius), cost scaling 10.
-- **Planner:** Smac Hybrid-A*, DUBIN (forward only), minimum turning radius 0.40 m. The geometric
+- **Planner:** Smac Hybrid-A*, REEDS_SHEPP (forward and reverse; reverse costs 3x, so it is
+  used for 3-point turns and tight spots rather than long stretches), DUBIN with
+  `reverse:=false`. Minimum turning radius 0.40 m. The geometric
   radius is L / tan(30 deg) = 0.19 / 0.577 = 0.33 m, but Gazebo's AckermannSteering clamps
   commands to L / sin(30 deg) = 0.38 m, plus 5 % margin.
-- **Controller:** Regulated Pure Pursuit, 0.3 m/s, no reversing, no rotate-in-place. Lookahead
+- **Controller:** Regulated Pure Pursuit, 0.3 m/s, follows reverse path segments
+  (`allow_reversing`, off with `reverse:=false`), no rotate-in-place. Lookahead
   0.25-0.5 m (was 0.35-0.8): a longer one cut corners into obstacles and aborted with
   "collision ahead". MPPI (Ackermann model) was tried and rejected: untuned, it drifted into a
   cone on the first goal.
@@ -159,7 +169,8 @@ Check `max_abs_y_m` (it must leave the centre line by more than 0.226 m to clear
   `/nav/cmd_vel`; only the gate drives `/cmd_vel`. It starts disarmed, and `/nav/arm` needs fresh
   pose and LiDAR plus three good clouds and one second of stable inputs. Stale pose (0.5 s),
   LiDAR (1.0 s) or LiDAR odometry not tracking (1.0 s, `lidar_odometry_lost`) **latches disarmed**.
-  Reverse is refused unless `reverse:=true` (then capped at 0.15 m/s; the LiDAR stop is forward-only). Command loss (0.5 s) or a real return inside the footprint
+  Reverse is capped at 0.15 m/s (refused with `reverse:=false`); the LiDAR obstacle stop only
+  covers forward motion, because the D1R cannot see behind. Command loss (0.5 s) or a real return inside the footprint
   swept over the stopping distance stops the truck. It caps speed at 0.3 m/s and limits curvature
   to 1 / 0.40 m. Status: `ros2 topic echo /nav/safety_status`. While disarmed the gate is silent,
   so keyboard teleop still works. **Do not teleop while armed**: both would drive `/cmd_vel`.
@@ -170,10 +181,10 @@ Check `max_abs_y_m` (it must leave the centre line by more than 0.226 m to clear
 Used by default by `truck_nav_run.sh` and `truck_run.sh`.
 
 - **Floor removal.** Points less than `min_height` (0.04 m) above the ground in `base_link` are
-  dropped before KISS-ICP. The flat floor was 98 % of each scan and held ICP's x/y at zero
-  (it reported 0.00 m after a 2.8 m drive).
+  dropped before registration. The flat floor was 98 % of each scan and held ICP's x/y at zero
+  (KISS-ICP reported 0.00 m after a 2.8 m drive).
 - **Blind scans.** With fewer than `min_points` (20) points above the floor, x/y cannot be
-  measured. `kiss_odometry` then holds its last pose (so the EKF does not extrapolate; it once
+  measured. `lidar_odometry` then holds its last pose (so the EKF does not extrapolate; it once
   drifted to 634 m) and publishes `/lidar_odom/tracking: false`. If tracking is false for 1 s,
   the gate latches DISARMED with reason `lidar_odometry_lost`, and arming is refused until the
   LiDAR sees something again. Coasting through blind scans was tried offline and rejected:
@@ -182,14 +193,19 @@ Used by default by `truck_nav_run.sh` and `truck_run.sh`.
   turns away from them. The navigation default is therefore `world_room.yaml` (the same course
   inside four 0.5 m walls, like an indoor room).
 
-- **LiDAR odometry: KISS-ICP.** It registers the full 3D cloud, with no field-of-view assumption, so
-  it suits a forward-only solid-state LiDAR. The floor constrains height, roll and pitch.
-  Rejected: `pointcloud_to_laserscan` + slam_toolbox, because a 140 deg 2D slice of a sparse course
-  gives scan matching little to work with, slam_toolbox needs odometry as input rather than
-  providing it, and `pointcloud_to_laserscan` needs `sudo apt install`. Also rejected: rtabmap ICP
-  odometry (not installed, heavy). KISS-ICP is not in apt; see the install step above.
-  Node: `kiss_odometry` -> `/lidar_odom` (no TF). Settings: `config/kiss_icp.yaml`.
-- **Fusion:** robot_localization EKF (`config/ekf.yaml`) fuses KISS-ICP x, y with the BNO055's
+- **LiDAR odometry: VGICP (small_gicp).** Each 3D scan is registered against a local voxel map
+  of earlier scans, with no field-of-view assumption, so it suits a forward-only solid-state
+  LiDAR. GICP matches each point to the local surface *shape*, not to the nearest single point.
+  That matters along walls: with KISS-ICP (point to point, used until 2026-11-17) the LiDAR hits
+  on a wall slide along with the truck, the wall "looks unchanged", and up to 35 % of the travel
+  was lost (errors up to 0.39 m, which broke 3-point turns). On the same recorded room drives
+  VGICP had 2-3 mm mean error vs 127-132 mm, at about 2 ms per scan.
+  Node: `lidar_odometry` -> `/lidar_odom` (no TF). Settings: `config/lidar_odometry.yaml`
+  (`backend: kiss` switches back to KISS-ICP for comparison).
+  Rejected earlier: `pointcloud_to_laserscan` + slam_toolbox (a 140 deg 2D slice of a sparse
+  course gives scan matching little to work with, slam_toolbox needs odometry as input, and
+  `pointcloud_to_laserscan` needs `sudo apt install`); rtabmap ICP odometry (not installed, heavy).
+- **Fusion:** robot_localization EKF (`config/ekf.yaml`) fuses LiDAR odometry x, y with the BNO055's
   heading and yaw rate. It publishes `odom -> base_link` and `/odometry/filtered`.
   `map -> odom` is a static identity (no SLAM). Wheel odometry is not fused, because the real
   truck has no wheel encoders.
@@ -201,7 +217,7 @@ Used by default by `truck_nav_run.sh` and `truck_run.sh`.
 
   ```bash
   ros2 run truck_sim pose_error                     # /odometry/filtered vs /ground_truth/odom
-  ros2 run truck_sim pose_error --estimate /lidar_odom   # KISS-ICP alone
+  ros2 run truck_sim pose_error --estimate /lidar_odom   # LiDAR odometry alone
   ```
 
   It reports the mean, max and final position error, the final error as a % of the distance
@@ -241,11 +257,11 @@ boat's version). The bridge node (`click_goal`) starts automatically with `truck
    `FAILED ... (why)`. Rejected clicks say why. Arrival and failure disarm the truck.
 4. A new click cancels the current goal and replaces it. **Stop truck** cancels and disarms.
 
-Arrival heading: a forward-only truck has to loop to reach an arbitrary heading. The bridge asks
-the Nav2 planner (Hybrid-A*, planning only) for paths at 8-9 arrival headings: the shortest
-forward-only (Dubins) heading whose footprint fits at the goal, plus every 45 deg. It sends the
-goal with the shortest real path. A click with no path at any heading is rejected ("no
-forward-only path found from here").
+Arrival heading: a click has no heading, and a car-like truck may need a loop or a 3-point turn
+to arrive at an arbitrary one. The bridge asks the Nav2 planner (Hybrid-A*, planning only) for
+paths at 8-9 arrival headings: the shortest forward-only (Dubins) heading whose footprint fits at
+the goal, plus every 45 deg. It sends the goal whose path is cheapest, counting reverse metres
+double. A click with no path at any heading is rejected ("no path found from here").
 
 How it works: the plugin intersects the camera ray with the ground plane z = 0 and publishes the
 world point. The bridge converts it to `map` with the start pose from `truck.yaml` (`spawn`),
@@ -304,7 +320,7 @@ tools (`pose_error`, `truck_mission`) and the bridge subscribes to a ground-trut
 | `/bno055/mag` | `MagneticField`, tesla, with hard-iron offset | `bno055` | 100 Hz |
 | `/lidar/imu` | `Imu` from the D1R's integrated IMU (optional) | `lidar_imu` | 100 Hz |
 | `/ground_truth/odom` | `Odometry`, true pose (simulation only) | `map` -> `base_link` | 50 Hz |
-| `/lidar_odom` | `Odometry`, KISS-ICP (holds the last pose while blind) | `odom` -> `base_link` | 10 Hz |
+| `/lidar_odom` | `Odometry`, VGICP LiDAR odometry (holds the last pose while blind) | `odom` -> `base_link` | 10 Hz |
 | `/lidar_odom/tracking` | `std_msgs/Bool`: false when only floor is in view | | 10 Hz |
 | `/odometry/filtered` | `Odometry`, EKF; the pose Nav2 and the gate use | `odom` -> `base_link` | ~20 Hz |
 | gz `/truck_nav/click_goal/{world,stop,status}` | Gazebo transport: `Vector3d` click, `Boolean` stop, `StringMsg` status | world | |
@@ -327,7 +343,7 @@ ROS 2 `bno055` driver; set `bno055.imu_topic`, `mag_topic` and `frame_id` to mat
 | `planning_area.yaml` | Planning area / geofence for the navigation map, in the map frame |
 | `world_box_test.yaml`, `world_featureless.yaml` | Avoidance and featureless test worlds |
 | `nav2.yaml` | Planner, controller, costmaps, safety gate (untuned starting values) |
-| `ekf.yaml`, `kiss_icp.yaml` | Sensor localization (untuned) |
+| `ekf.yaml`, `lidar_odometry.yaml` | Sensor localization (light tuning, see C) |
 | `mission_course.yaml` | 5-waypoint weaving course |
 
 Self-filter: points inside a box around the truck (in `base_link`, so a tilted LiDAR is handled)
@@ -347,25 +363,24 @@ are removed. The box is the body, the wheels at full lock and the LiDAR, plus `m
 | Goal accepted but the truck does not move | Not armed, or the gate is stopping it: check `reason` in `/nav/safety_status` (`obstacle_stop`, `command_timeout`). |
 | `RegulatedPurePursuitController detected collision ahead!` | The controller's arc to its lookahead point touches an obstacle. The navigator replans up to 3 times; it can still fail next to obstacles. |
 | `failed to plan ... "Start occupied"` | The truck's footprint touches an inflated obstacle, so no plan can start. Forward-only: drive it out with teleop (disarmed), then click again. |
-| Panel: "no path found from here" | No arrival heading has a forward-only path (truck boxed in, or facing a wall). Click a goal with more room, or teleop it out. |
+| Panel: "no path found from here" | No arrival heading has a path (truck boxed in, or the goal is too tight). Click a goal with more room, or teleop it out. |
 | Truck "arrives" but is visibly off, or later goals fail oddly | Localization drifted (often along a single wall). Measure with `pose_error`; restart the simulation to reset. |
-| `kiss_icp is not importable` | Run the KISS-ICP install above. |
+| `small_gicp is not importable` | Run the small_gicp install above (or `kiss_icp ...` with `backend: kiss`). |
 | Truck does not move with teleop | Click the teleop terminal. If Nav2 is running and armed, disarm first. |
 
 ## Known limits
 
 - **Navigation is lightly tested and untuned** (see the status box at the top).
-- **Forward only by default.** Tight spots and goals right beside obstacles can be dead ends.
-  `reverse:=true` enables reversing (the real truck can), but in the 8-click test it did worse
-  (1/8 vs 5/8): 3-point turns are short, cramped moves where LiDAR localization errs most, and
-  obstacles then get stored in the wrong place ("Start occupied"). Reversing is also blind: the
-  D1R cannot see behind, so the gate's LiDAR stop only covers forward motion.
-- **LiDAR odometry under-reads motion along walls.** KISS-ICP matches point to point; LiDAR hits
-  on a wall slide along with the truck, so the wall "looks unchanged". Seen: up to 35 % under-read
-  while driving away from the start, recovering on return (errors up to ~0.4 m). A point-to-plane
-  / GICP registration is the usual fix; not done.
-- **Single-wall degeneracy.** The extreme case of the above: with mostly one flat wall in view,
-  one run drifted 2.9 m. Not detected or handled yet.
+- **Reversing is blind.** The D1R cannot see behind, so reverse moves rely on what the costmap
+  remembers from earlier views, and the gate's LiDAR stop only covers forward motion. Reverse is
+  capped at 0.15 m/s; anything that moves in behind the truck will be hit. `reverse:=false` for
+  forward only (also 8/8 in the click test, but more looping).
+- **Open areas.** On recorded drives in the open `world.yaml` (few objects, no walls) VGICP was
+  slightly *worse* than KISS-ICP (mean 0.55-0.70 m vs 0.39-0.68 m); both are poor there because the LiDAR often
+  sees almost nothing. Navigation is only tested in the walled room.
+- **Single-wall degeneracy.** With KISS-ICP, one run with mostly one flat wall in view drifted
+  2.9 m. The goal that triggered it is now reached with VGICP, but this case was not tested on
+  purpose, and degeneracy is not detected.
 - **The forward-only LiDAR** never sees beside or behind the truck, so obstacles there are known
   only if seen earlier.
 - **Drive is velocity-controlled.** AckermannSteering sets wheel speeds directly; motor torque and

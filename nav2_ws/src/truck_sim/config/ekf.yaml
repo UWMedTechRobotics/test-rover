@@ -4,7 +4,7 @@
 # the same as the world frame the waypoints and obstacles use.
 #
 # Inputs:
-#   /lidar_odom  KISS-ICP LiDAR odometry: x, y          (absolute in odom, drifts slowly)
+#   /lidar_odom  LiDAR odometry (VGICP): x, y           (absolute in odom, drifts slowly)
 #   /bno055/imu  BNO055: yaw (fused, mag-referenced) and yaw rate
 # Wheel odometry (/wheel/odom) is deliberately NOT fused: the real WPL D12 has no wheel encoders.
 ekf_filter_node:

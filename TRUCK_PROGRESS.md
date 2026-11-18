@@ -1,5 +1,45 @@
 # Truck simulation progress
 
+## 2026-11-17 (later): VGICP LiDAR odometry; reversing on by default
+
+KISS-ICP (point-to-point) under-read motion along walls, which broke reversing. Replaced by VGICP
+from small_gicp (`truck_sim/gicp_odometry.py`, node `lidar_odometry`, config
+`lidar_odometry.yaml`; `backend: kiss` keeps KISS-ICP for comparison). Same floor removal,
+blind-scan hold and `/lidar_odom/tracking` flag as before.
+
+Offline, same recorded bags, mean / max position error vs ground truth:
+
+| Bag | KISS-ICP | VGICP (floor removed) |
+|---|---|---|
+| room, forward + reverse, 4.9 m | 0.132 / 0.389 m | 0.006 / 0.012 m |
+| room, course drive, 4.3 m | 0.127 / 0.197 m | 0.002 / 0.006 m |
+| open world.yaml, course, 5.1 m | 0.388 / 0.967 m | 0.548 / 2.512 m |
+| open world.yaml, drive, 3.6 m | 0.675 / 1.955 m | 0.702 / 2.004 m |
+
+Open areas stay poor with either (LiDAR often sees almost nothing); navigation uses the room.
+
+Live, same fixed 8-click sequence in `world_room.yaml` (one run each):
+
+| Setting | Reached | Driven (total) | Localization error (pose_error) |
+|---|---|---|---|
+| KISS-ICP, forward only (previous) | 5/8 | - | mean 0.135, max 0.321 m (7 m) |
+| KISS-ICP, reversing | 1/8 | - | 0.37 m when stuck |
+| VGICP, forward only | 8/8 | 34.2 m | not recorded (script error) |
+| VGICP, reversing (new default) | 8/8 | 30.1 m | mean 0.017, max 0.057 m (30 m) |
+
+Every goal stopped 0.09-0.17 m from the click (goal tolerance). No "Start occupied", "collision
+ahead" or `lidar_odometry_lost` in either VGICP run. Reversing is now the default
+(`reverse:=false` for forward only); it is blind (no LiDAR behind, the gate's obstacle stop is
+forward-only, reverse capped at 0.15 m/s).
+
+Also: `check_no_cheat` rescans for up to 15 s, because right after launch ROS discovery is
+incomplete and it reported false FAILs (`_NODE_NAME_UNKNOWN_` publishing /tf, core nodes
+"missing"); it PASSed on the same running system. It now imports rclpy only in `main()`, so
+the unit tests run without ROS sourced (45 passed, 1 skipped; with small_gicp: 47 passed).
+
+Not tested: repeatability (one run per setting), single-wall degeneracy on purpose, reversing
+near obstacles that appear behind the truck, the real truck.
+
 ## 2026-11-17: reversing (option, off by default)
 
 The real truck can reverse, so reversing was added: Hybrid-A* with REEDS_SHEPP (reverse costs

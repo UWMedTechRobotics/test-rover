@@ -97,7 +97,7 @@ def homogeneous(rotation, translation):
 
 
 def lidar_to_base_pose(lidar_pose, base_T_lidar):
-    """KISS-ICP pose of the LiDAR (relative to its first frame) -> pose of base_link in odom.
+    """LiDAR odometry pose of the LiDAR (relative to its first frame) -> pose of base_link in odom.
 
     odom is defined as base_link's pose at the first frame, so
     odom_T_base(t) = base_T_lidar @ lidar0_T_lidar(t) @ inv(base_T_lidar).

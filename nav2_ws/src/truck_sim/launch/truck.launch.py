@@ -129,8 +129,8 @@ def launch_setup(context):
             Node(package='tf2_ros', executable='static_transform_publisher', output='log',
                  arguments=['--frame-id', 'map', '--child-frame-id', 'odom'],
                  parameters=[{'use_sim_time': True}]),
-            Node(package='truck_sim', executable='kiss_odometry', output='screen',
-                 parameters=[os.path.join(share, 'config', 'kiss_icp.yaml'), {
+            Node(package='truck_sim', executable='lidar_odometry', output='screen',
+                 parameters=[os.path.join(share, 'config', 'lidar_odometry.yaml'), {
                      'use_sim_time': True,
                      'mount_xyz': [float(mount['x']), float(mount['y']), float(mount['z'])],
                      'mount_rpy': mount_rpy}]),

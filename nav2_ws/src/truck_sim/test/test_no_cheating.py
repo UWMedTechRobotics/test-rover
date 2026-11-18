@@ -1,6 +1,6 @@
 """Static anti-cheating checks (no ROS graph needed). The live counterpart is check_no_cheat.
 
-Fails if any navigation input (Nav2 params, EKF, KISS-ICP, gate, click bridge) names a
+Fails if any navigation input (Nav2 params, EKF, LiDAR odometry, gate, click bridge) names a
 simulator-only topic, if the default launch mode is not sensors-only, or if the navigation map
 is built from the simulated world file.
 """
@@ -15,7 +15,7 @@ from truck_sim.check_no_cheat import bad_tf_publishers, forbidden_subscriptions,
 PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG = os.path.join(PKG, 'config')
 # Modules on the navigation path. pose_error and mission are measurement tools (allowed).
-NAV_MODULES = ['cmd_gate', 'kiss_odometry', 'bno055_conditioner', 'cloud_filter', 'click_goal',
+NAV_MODULES = ['cmd_gate', 'lidar_odometry', 'gicp_odometry', 'bno055_conditioner', 'cloud_filter', 'click_goal',
                'click_geometry', 'core', 'waypoints']
 
 
@@ -45,7 +45,7 @@ def test_forbidden_topic_rules():
 
 
 def test_nav_configs_use_no_sim_topics():
-    for name in ['nav2.yaml', 'ekf.yaml', 'kiss_icp.yaml']:
+    for name in ['nav2.yaml', 'ekf.yaml', 'lidar_odometry.yaml']:
         with open(os.path.join(CONFIG, name)) as stream:
             values = list(all_strings(yaml.safe_load(stream)))
         bad = [v for v in values if v.startswith('/') and is_forbidden(v)]
