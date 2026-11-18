@@ -6,7 +6,8 @@ Gazebo transport (from the TruckClickToNavigate GUI plugin):
   /truck_nav/click_goal/status  gz.msgs.StringMsg status line shown in the panel (1 Hz + on change)
 
 Arrival heading: candidates are planned with Nav2's planner (Hybrid-A*, no driving) and the
-shortest real path is sent, so the truck does not loop to reach an arbitrary heading.
+shortest real path is sent (reverse metres count double), so the truck does not loop to reach
+an arbitrary heading.
 
 Sensor-only inputs: the truck pose comes from TF map -> base_link (the EKF on LiDAR odometry +
 BNO055), obstacles from Nav2's LiDAR global costmap. The click is converted to `map` with the
@@ -33,7 +34,7 @@ from rclpy.time import Time
 from std_srvs.srv import SetBool
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from .click_geometry import best_arrival_heading, goal_problem, world_to_map
+from .click_geometry import best_arrival_heading, goal_problem, path_cost, world_to_map
 
 GZ_PREFIX = '/truck_nav/click_goal'
 NAV_RESULT = {4: 'arrived', 5: 'cancelled', 6: 'aborted by Nav2'}
@@ -216,9 +217,7 @@ class ClickGoal(Node):
 
             def finished(result_future):
                 poses = result_future.result().result.path.poses
-                length = sum(math.hypot(b.pose.position.x - a.pose.position.x,
-                                        b.pose.position.y - a.pose.position.y)
-                             for a, b in zip(poses, poses[1:])) if poses else math.inf
+                length = path_cost(poses) if poses else math.inf
                 results.append(length)
                 self.choose_heading(x, y, headings, results, generation)
 
@@ -227,10 +226,10 @@ class ClickGoal(Node):
         length, yaw = min(zip(results, headings))
         if not math.isfinite(length):
             self.busy = False
-            self.status(f'Rejected ({x:.2f}, {y:.2f}) m: no forward-only path found from here '
+            self.status(f'Rejected ({x:.2f}, {y:.2f}) m: no path found from here '
                         f'(tried {len(headings)} arrival headings). Try a goal with more room.')
             return
-        self.get_logger().info(f'Heading {math.degrees(yaw):.0f} deg, path {length:.2f} m '
+        self.get_logger().info(f'Heading {math.degrees(yaw):.0f} deg, path cost {length:.2f} m '
                                f'(candidates: {[round(v, 2) for v in results]})')
         self.request(x, y, yaw, generation)
 

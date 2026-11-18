@@ -71,6 +71,7 @@ radius, so a turn rate above speed / 0.38 makes no difference.
 
 | Option | Effect |
 |---|---|
+| `reverse:=true` | (`truck_nav_run.sh` only) Allow reversing: Reeds-Shepp planning, RPP follows reverse segments, the gate allows reverse up to 0.15 m/s. Off by default: see Known limits |
 | `localization:=ground_truth` | **Cheating baseline**: drive on the simulator's true pose instead of KISS-ICP + BNO055 (default `sensors`). Comparison only; `check_no_cheat` fails in this mode |
 | `lidar_full_res:=true` | 255 x 192 samples (real D1R resolution) instead of 128 x 96 |
 | `payload_mass:=0.8` | Total payload in kg, **including** the 0.22 kg LiDAR |
@@ -157,7 +158,8 @@ Check `max_abs_y_m` (it must leave the centre line by more than 0.226 m to clear
 - **Safety gate** (`cmd_gate`, adapted from the boat's thrust adapter): Nav2 publishes
   `/nav/cmd_vel`; only the gate drives `/cmd_vel`. It starts disarmed, and `/nav/arm` needs fresh
   pose and LiDAR plus three good clouds and one second of stable inputs. Stale pose (0.5 s),
-  LiDAR (1.0 s) or LiDAR odometry not tracking (1.0 s, `lidar_odometry_lost`) **latches disarmed**. Command loss (0.5 s) or a real return inside the footprint
+  LiDAR (1.0 s) or LiDAR odometry not tracking (1.0 s, `lidar_odometry_lost`) **latches disarmed**.
+  Reverse is refused unless `reverse:=true` (then capped at 0.15 m/s; the LiDAR stop is forward-only). Command loss (0.5 s) or a real return inside the footprint
   swept over the stopping distance stops the truck. It caps speed at 0.3 m/s and limits curvature
   to 1 / 0.40 m. Status: `ros2 topic echo /nav/safety_status`. While disarmed the gate is silent,
   so keyboard teleop still works. **Do not teleop while armed**: both would drive `/cmd_vel`.
@@ -345,7 +347,7 @@ are removed. The box is the body, the wheels at full lock and the LiDAR, plus `m
 | Goal accepted but the truck does not move | Not armed, or the gate is stopping it: check `reason` in `/nav/safety_status` (`obstacle_stop`, `command_timeout`). |
 | `RegulatedPurePursuitController detected collision ahead!` | The controller's arc to its lookahead point touches an obstacle. The navigator replans up to 3 times; it can still fail next to obstacles. |
 | `failed to plan ... "Start occupied"` | The truck's footprint touches an inflated obstacle, so no plan can start. Forward-only: drive it out with teleop (disarmed), then click again. |
-| Panel: "no forward-only path found from here" | No arrival heading has a forward-only path (truck boxed in, or facing a wall). Click a goal with more room, or teleop it out. |
+| Panel: "no path found from here" | No arrival heading has a forward-only path (truck boxed in, or facing a wall). Click a goal with more room, or teleop it out. |
 | Truck "arrives" but is visibly off, or later goals fail oddly | Localization drifted (often along a single wall). Measure with `pose_error`; restart the simulation to reset. |
 | `kiss_icp is not importable` | Run the KISS-ICP install above. |
 | Truck does not move with teleop | Click the teleop terminal. If Nav2 is running and armed, disarm first. |
@@ -353,10 +355,17 @@ are removed. The box is the body, the wheels at full lock and the LiDAR, plus `m
 ## Known limits
 
 - **Navigation is lightly tested and untuned** (see the status box at the top).
-- **Forward only.** The planner (DUBIN), RPP and the gate refuse reverse, so tight spots and
-  goals right beside obstacles can be dead ends. The real truck can reverse.
-- **Single-wall degeneracy.** With mostly one flat wall in view, KISS-ICP cannot measure motion
-  along it; one run drifted 2.9 m. Not detected or handled yet.
+- **Forward only by default.** Tight spots and goals right beside obstacles can be dead ends.
+  `reverse:=true` enables reversing (the real truck can), but in the 8-click test it did worse
+  (1/8 vs 5/8): 3-point turns are short, cramped moves where LiDAR localization errs most, and
+  obstacles then get stored in the wrong place ("Start occupied"). Reversing is also blind: the
+  D1R cannot see behind, so the gate's LiDAR stop only covers forward motion.
+- **LiDAR odometry under-reads motion along walls.** KISS-ICP matches point to point; LiDAR hits
+  on a wall slide along with the truck, so the wall "looks unchanged". Seen: up to 35 % under-read
+  while driving away from the start, recovering on return (errors up to ~0.4 m). A point-to-plane
+  / GICP registration is the usual fix; not done.
+- **Single-wall degeneracy.** The extreme case of the above: with mostly one flat wall in view,
+  one run drifted 2.9 m. Not detected or handled yet.
 - **The forward-only LiDAR** never sees beside or behind the truck, so obstacles there are known
   only if seen earlier.
 - **Drive is velocity-controlled.** AckermannSteering sets wheel speeds directly; motor torque and

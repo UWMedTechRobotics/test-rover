@@ -63,3 +63,16 @@ def test_best_arrival_heading_avoids_loops_and_obstacles():
     fp = (-0.03, 0.22, 0.08)
     yaw = best_arrival_heading(start, (2.0, 0.0), 0.4, g, fp)
     assert abs(yaw) > 0.3
+
+
+def test_path_cost_weights_reverse():
+    from types import SimpleNamespace as NS
+    from truck_sim.click_geometry import path_cost
+
+    def pose(x, yaw):
+        return NS(pose=NS(position=NS(x=x, y=0.0),
+                          orientation=NS(x=0.0, y=0.0, z=math.sin(yaw / 2), w=math.cos(yaw / 2))))
+    forward = [pose(0.0, 0.0), pose(1.0, 0.0)]
+    backward = [pose(1.0, 0.0), pose(0.0, 0.0)]  # facing +x, moving -x
+    assert path_cost(forward) == pytest.approx(1.0)
+    assert path_cost(backward) == pytest.approx(2.0)

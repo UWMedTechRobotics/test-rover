@@ -1,5 +1,26 @@
 # Truck simulation progress
 
+## 2026-11-17: reversing (option, off by default)
+
+The real truck can reverse, so reversing was added: Hybrid-A* with REEDS_SHEPP (reverse costs
+3x), RPP `allow_reversing`, and the gate allows reverse up to 0.15 m/s (signed speed, so backing
+away from an obstacle ahead is not stopped; the LiDAR stop only covers forward motion because
+the D1R cannot see behind). The click bridge counts reverse metres double when choosing headings.
+
+Same 8-click test with reversing: **1/8** (forward only: 5/8). After a reverse manoeuvre near
+box_long the estimate was 0.37 m off (estimate x 2.80, truth 2.43); obstacles were stored in the
+wrong place, the truck's footprint "touched" them, and every plan failed ("Start occupied", 42x).
+
+Localization check on a recorded forward/reverse drive (room, manual commands, offline KISS-ICP):
+the error is not caused by reversing itself. Driving away from the start KISS-ICP under-read
+travel by up to ~35 % (truth 0.42 m, estimate 0.13 m), and the error shrank again on returning
+(0.39 -> 0.05 m). Predicting each scan from `/cmd_vel` did not help (mean 0.157 vs 0.132 m).
+Likely cause: point-to-point ICP with LiDAR hits sliding along the walls. Fix candidate:
+point-to-plane / GICP registration instead of KISS-ICP's.
+
+So reversing is a launch option, `reverse:=true`, default off, until localization is fixed.
+Unit tests: 45 passed.
+
 ## 2026-11-16 (evening): failed goals and loops
 
 Reported: some clicks "failed to reach", and the truck looped before going somewhere.

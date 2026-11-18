@@ -127,3 +127,20 @@ def best_arrival_heading(start, goal_xy, radius, grid=None, footprint=None, step
             if footprint_free(grid, goal_xy[0], goal_xy[1], yaw, footprint):
                 return yaw
     return candidates[0][1]
+
+
+def path_cost(poses, reverse_weight=2.0):
+    """Length of a nav_msgs/Path pose list, with reverse segments weighted (prefer forward).
+
+    A segment is reverse when the motion points against the pose's heading.
+    """
+    cost = 0.0
+    for a, b in zip(poses, poses[1:]):
+        dx = b.pose.position.x - a.pose.position.x
+        dy = b.pose.position.y - a.pose.position.y
+        q = a.pose.orientation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        step = math.hypot(dx, dy)
+        reverse = dx * math.cos(yaw) + dy * math.sin(yaw) < -1e-6
+        cost += step * (reverse_weight if reverse else 1.0)
+    return cost

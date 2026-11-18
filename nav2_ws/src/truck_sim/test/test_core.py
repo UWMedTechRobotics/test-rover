@@ -61,3 +61,11 @@ def test_sample_freshness():
     assert not s.update(10.2, 3.0, 5.1)          # older than the max sim age
     assert s.fresh(10.4, 5.2, 0.5)
     assert not s.fresh(10.6, 5.2, 0.5)           # wall timeout
+
+
+def test_reverse_allowed_with_cap_and_curvature_limit():
+    v, w, _ = limit_command(-0.5, 0.0, 0.3, 0.4, max_reverse_speed=0.15)
+    assert (v, w) == (pytest.approx(-0.15), 0.0)
+    v, w, note = limit_command(-0.1, 2.0, 0.3, 0.4, max_reverse_speed=0.15)
+    assert v == pytest.approx(-0.1) and w == pytest.approx(0.25) and note == 'curvature limited'
+    assert limit_command(-0.005, 1.0, 0.3, 0.4, max_reverse_speed=0.15)[:2] == (0.0, 0.0)

@@ -28,19 +28,20 @@ class Sample:
                 and -.05 <= sim_now - self.stamp <= max_sim_age)
 
 
-def limit_command(v, w, max_speed, min_turning_radius):
-    """Forward-only, speed-capped command whose curvature an Ackermann truck can follow.
+def limit_command(v, w, max_speed, min_turning_radius, max_reverse_speed=0.0):
+    """Speed-capped command whose curvature an Ackermann truck can follow.
 
-    Returns (v, w, note). Reverse and turning on the spot are refused (zero), like the boat.
+    Returns (v, w, note). Reverse is allowed up to max_reverse_speed (0 = refused). Turning on
+    the spot is refused (zero).
     """
     if not (math.isfinite(v) and math.isfinite(w)):
         return 0.0, 0.0, 'non-finite command'
-    if v < 0.0:
+    if v <= -0.01 and max_reverse_speed <= 0.0:
         return 0.0, 0.0, 'reverse refused'
-    if v < 0.01:
+    if abs(v) < 0.01:
         return 0.0, 0.0, 'spin refused' if abs(w) > 0.01 else ''
-    v = min(v, max_speed)
-    w_max = v / min_turning_radius
+    v = min(v, max_speed) if v > 0 else max(v, -max_reverse_speed)
+    w_max = abs(v) / min_turning_radius
     note = 'curvature limited' if abs(w) > w_max else ''
     return v, max(-w_max, min(w_max, w)), note
 

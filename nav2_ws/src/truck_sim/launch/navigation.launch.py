@@ -51,8 +51,14 @@ def launch_setup(context):
         PythonLaunchDescriptionSource(os.path.join(share, 'launch', 'truck.launch.py')),
         launch_arguments={name: value(name) for name in PASS_THROUGH}.items())]
 
+    # reverse:=true: Reeds-Shepp planning, RPP follows reverse segments, the gate allows reverse.
+    reverse = value('reverse').lower() == 'true'
     for package, name in NAV2_NODES:
         overrides = {'use_sim_time': True}
+        if name == 'planner_server':
+            overrides['GridBased.motion_model_for_search'] = 'REEDS_SHEPP' if reverse else 'DUBIN'
+        if name == 'controller_server':
+            overrides['FollowPath.allow_reversing'] = reverse
         if name == 'map_server':
             overrides['yaml_filename'] = map_yaml
         if name in ('controller_server', 'bt_navigator'):
@@ -73,6 +79,7 @@ def launch_setup(context):
                         output='screen', parameters=[params, {
                             'use_sim_time': True,
                             'initially_armed': value('initially_armed').lower() == 'true',
+                            **({} if reverse else {'max_reverse_speed': 0.0}),
                             'odom_topic': odom_topic,
                             # No KISS-ICP in the ground-truth baseline.
                             'lidar_tracking_topic': '/lidar_odom/tracking' if localization == 'sensors' else '',
@@ -97,6 +104,7 @@ def launch_setup(context):
     if localization != 'sensors':
         print('[truck_nav] WARNING: localization:=ground_truth uses the SIMULATOR POSE (cheating). '
               'Comparison baseline only.')
+    print(f'[truck_nav] reverse={reverse}')
     print(f'[truck_nav] localization={localization} (odom {odom_topic}); arena map {map_yaml}; '
           f'DISARMED until /nav/arm')
     return actions
@@ -113,6 +121,10 @@ def generate_launch_description():
         DeclareLaunchArgument('nav2_params', default_value=os.path.join(cfg, 'nav2.yaml')),
         DeclareLaunchArgument('planning_area', default_value=os.path.join(cfg, 'planning_area.yaml'),
                               description='Geofence for the global map, in the map frame'),
+        DeclareLaunchArgument('reverse', default_value='false',
+                              description='Allow reversing (Reeds-Shepp planning, RPP reverse, gate '
+                                          'reverse up to 0.15 m/s). Off until LiDAR localization '
+                                          'handles 3-point turns (see TRUCK_PROGRESS.md)'),
         DeclareLaunchArgument('click_goal', default_value='true',
                               description='Start the Gazebo click-to-navigate bridge'),
         DeclareLaunchArgument('obstacles', default_value='true'),

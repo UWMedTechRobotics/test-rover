@@ -37,6 +37,7 @@ class CmdGate(Node):
         p = lambda name, default: self.declare_parameter(name, default).value  # noqa: E731
         self.armed = bool(p('initially_armed', False))
         self.max_speed = float(p('max_speed', 0.3))
+        self.max_reverse_speed = float(p('max_reverse_speed', 0.15))
         self.min_radius = float(p('min_turning_radius', 0.40))
         self.pose_timeout = float(p('pose_timeout', 0.5))
         self.lidar_timeout = float(p('lidar_timeout', 1.0))
@@ -75,6 +76,7 @@ class CmdGate(Node):
         self.create_service(SetBool, '/nav/arm', self.on_arm)
         self.create_timer(0.05, self.tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
         self.get_logger().info(f'DISARMED. max_speed={self.max_speed} m/s, '
+                               f'max_reverse_speed={self.max_reverse_speed} m/s, '
                                f'min_turning_radius={self.min_radius} m; call /nav/arm to drive')
 
     def sim_now(self):
@@ -93,7 +95,9 @@ class CmdGate(Node):
             return
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         t = msg.twist.twist
-        speed, yaw_rate = math.hypot(t.linear.x, t.linear.y), t.angular.z
+        # Signed: negative while reversing (an obstacle ahead must not stop backing away from it).
+        speed = math.copysign(math.hypot(t.linear.x, t.linear.y), t.linear.x)
+        yaw_rate = t.angular.z
         if (all(math.isfinite(v) for v in (speed, yaw_rate))
                 and self.pose.update(time.monotonic(), stamp, self.sim_now())):
             self.velocity = speed, yaw_rate
@@ -165,9 +169,12 @@ class CmdGate(Node):
         reason = fault or ('disarmed' if not self.armed else '')
         if not reason and now - self.command_wall > self.command_timeout:
             reason = 'command_timeout'
-        v, w, self.note = limit_command(*self.command, self.max_speed, self.min_radius)
-        if not reason and imminent_obstacle(self.points, max(self.velocity[0], v), w,
-                                            self.footprint, **self.stop_cfg):
+        v, w, self.note = limit_command(*self.command, self.max_speed, self.min_radius,
+                                        self.max_reverse_speed)
+        # The D1R only looks forward: the LiDAR stop covers forward motion. Reversing relies on
+        # Nav2's costmap (obstacles seen earlier) and the low reverse speed cap.
+        if not reason and v >= 0.0 and imminent_obstacle(
+                self.points, max(self.velocity[0], v), w, self.footprint, **self.stop_cfg):
             reason = 'obstacle_stop'
         if self.armed:
             out = Twist()

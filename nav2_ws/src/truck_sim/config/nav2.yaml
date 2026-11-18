@@ -23,7 +23,7 @@ planner_server:
     planner_plugins: [GridBased]
     GridBased:
       plugin: nav2_smac_planner::SmacPlannerHybrid
-      motion_model_for_search: DUBIN       # forward only (REEDS_SHEPP would allow reversing)
+      motion_model_for_search: DUBIN       # forward only; reverse:=true switches to REEDS_SHEPP
       minimum_turning_radius: 0.40         # see header
       angle_quantization_bins: 72
       tolerance: 0.15                      # accept a goal cell this close if the exact one is blocked
@@ -34,7 +34,7 @@ planner_server:
       max_planning_time: 2.0
       analytic_expansion_ratio: 3.5
       analytic_expansion_max_length: 1.5
-      reverse_penalty: 10.0
+      reverse_penalty: 3.0                 # reverse costs 3x: used for backing out / 3-point turns
       change_penalty: 0.0
       non_straight_penalty: 1.2
       cost_penalty: 3.0                    # higher = prefer paths further from obstacles
@@ -76,7 +76,7 @@ controller_server:
       use_velocity_scaled_lookahead_dist: true
       transform_tolerance: 0.2
       use_rotate_to_heading: false         # Ackermann: cannot turn on the spot
-      allow_reversing: false
+      allow_reversing: false               # reverse:=true sets true (follows REEDS_SHEPP reverse segments)
       min_approach_linear_velocity: 0.05
       approach_velocity_scaling_dist: 0.4
       use_collision_detection: true
@@ -244,6 +244,7 @@ truck_cmd_gate:
     use_sim_time: true
     initially_armed: false
     max_speed: 0.3                         # hard cap, whatever Nav2 asks for
+    max_reverse_speed: 0.15                # reverse cap with reverse:=true (0 otherwise); reversing is blind
     min_turning_radius: 0.40               # |angular.z| <= linear.x / this (Ackermann limit)
     pose_timeout: 0.5                      # wall s without fresh localization -> latch DISARMED
     lidar_timeout: 1.0                     # wall s without a fresh /lidar/points -> latch DISARMED
