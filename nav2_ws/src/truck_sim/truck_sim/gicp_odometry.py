@@ -6,6 +6,12 @@ lost along walls). GICP matches each point against the local surface shape (cova
 sliding along a surface is not mistaken for standing still, while the surface still pins the
 direction across it.
 
+Degeneracy: facing one flat wall, motion along the wall is unobservable (the translation
+Hessian has a near-zero eigenvalue; measured ratio weakest/strongest ~0.01 vs 0.5-0.96 normally).
+Online, GICP then slid 2.4 m along a wall in about 1 s. In weak directions the result is replaced
+by the motion prediction (previous step, decayed), and every step is capped at max_step metres,
+since the truck cannot move faster than that.
+
 Usage: odom = GicpOdometry(); pose = odom.register(points_xyz)  -> 4x4 pose of the scan frame
 relative to the first scan (same convention as KISS-ICP's last_pose).
 """
@@ -21,7 +27,7 @@ except ImportError as error:  # pragma: no cover - reported by the node
 class GicpOdometry:
     def __init__(self, downsampling=0.05, voxel=0.1, max_correspondence=0.3, num_neighbors=10,
                  lru_horizon=100, lru_clear_cycle=10, num_threads=2, max_range=10.0,
-                 min_range=0.1):
+                 min_range=0.1, degenerate_ratio=0.1, degenerate_decay=0.8, max_step=0.06):
         if small_gicp is None:
             raise RuntimeError(f'small_gicp is not importable ({IMPORT_ERROR})')
         self.downsampling = downsampling
@@ -31,6 +37,9 @@ class GicpOdometry:
         self.num_threads = num_threads
         self.max_range, self.min_range = max_range, min_range
         self.lru = (lru_horizon, lru_clear_cycle)
+        self.degenerate_ratio = degenerate_ratio  # weakest/strongest translation eigenvalue
+        self.degenerate_decay = degenerate_decay  # predicted motion kept per degenerate scan
+        self.max_step = max_step                  # m per scan (0.06 at 10 Hz = 0.6 m/s, 2x top speed)
         self.reset()
 
     def reset(self):
@@ -39,6 +48,7 @@ class GicpOdometry:
         self.last_pose = np.eye(4)   # map_T_scan
         self.last_delta = np.eye(4)  # previous scan -> current scan (constant-velocity guess)
         self.last_result = None
+        self.degenerate = False
 
     def register(self, xyz):
         """Register one scan (N x 3, scan frame). Returns map_T_scan (4x4)."""
@@ -55,9 +65,35 @@ class GicpOdometry:
         result = small_gicp.align(self.map, cloud, guess,
                                   max_correspondence_distance=self.max_correspondence,
                                   num_threads=self.num_threads)
-        pose = result.T_target_source
-        self.last_delta = np.linalg.inv(self.last_pose) @ pose
+        delta = np.linalg.inv(self.last_pose) @ result.T_target_source
+        delta[:3, 3] = self.constrain_step(delta[:3, 3], self.last_delta[:3, 3], result.H,
+                                           delta[:3, :3])
+        pose = self.last_pose @ delta
+        self.last_delta = delta
         self.last_pose = pose
         self.last_result = result
         self.map.insert(cloud, pose)
         return pose
+
+    def constrain_step(self, step, predicted, hessian, rotation=np.eye(3)):
+        """Translation of this scan's step (scan frame), made safe.
+
+        hessian: small_gicp 6x6 (rotation first, then translation, in the scan frame). Directions
+        whose eigenvalue is below degenerate_ratio x the strongest are not measured by this scan:
+        there the decayed prediction replaces GICP's value. The result is capped at max_step.
+        rotation: this scan's rotation relative to the previous one (step is in the previous
+        scan's frame, the Hessian in this scan's).
+        """
+        step = np.asarray(step, dtype=float).copy()
+        values, vectors = np.linalg.eigh(np.asarray(hessian, dtype=float)[3:6, 3:6])
+        vectors = np.asarray(rotation, dtype=float) @ vectors
+        self.degenerate = False
+        if values[-1] > 0:
+            for value, v in zip(values, vectors.T):
+                if value < self.degenerate_ratio * values[-1] and abs(v[2]) < 0.7:  # horizontal
+                    self.degenerate = True
+                    step += (self.degenerate_decay * (predicted @ v) - step @ v) * v
+        norm = np.linalg.norm(step)
+        if norm > self.max_step:
+            step *= self.max_step / norm
+        return step

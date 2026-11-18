@@ -6,13 +6,13 @@ them to the boat. It follows the boat's layout: one headless server terminal, a 
 window on the Intel GPU, an arming gate, and the same LiDAR contract (`/lidar/points`,
 `sensor_msgs/PointCloud2`, `lidar_link`, best-effort sensor-data QoS). Simulation only.
 
-> **Test status (2026-11-17).** Navigation uses **only the LiDAR and the BNO055** (see "How we
-> avoid cheating"). In the walled room world (`world_room.yaml`, the navigation default), a fixed
-> sequence of 8 click goals was **8/8 reached**, with reversing on (the default) and with
-> `reverse:=false`. Localization error over the 30 m sequence: mean 0.017 m, max 0.057 m
-> (`pose_error`, VGICP LiDAR odometry + BNO055). The truck drove 0.7-1.2x the Dubins
-> forward-only shortest path (under 1.0 where reversing is shorter) and stopped 0.10-0.16 m from
-> each click (goal tolerance). That is one run per setting, not a tuned or repeatability-tested system. In the open
+> **Test status (2026-11-18).** Navigation uses **only the LiDAR and the BNO055** (see "How we
+> avoid cheating"). In the walled room world (`world_room.yaml`, the navigation default), the
+> same 8 click goals were run twice with the current setup: 15 of the 15 goals the truck set off
+> for were reached (one more click came too early and the safety gate correctly refused to arm).
+> The truck reverses only when it has to: 0 reverse moves in one run, one 15 cm back-out in the
+> other. Localization error: max 0.08 m (`pose_error`, VGICP LiDAR odometry + BNO055). It stops
+> 0.1-0.16 m from each click (goal tolerance). Two runs is not a repeatability study. In the open
 > `world.yaml` the forward-only LiDAR often sees only floor; the truck then stops
 > (`lidar_odometry_lost`) instead of driving blind. See `TRUCK_PROGRESS.md` (repository root).
 
@@ -78,7 +78,7 @@ radius, so a turn rate above speed / 0.38 makes no difference.
 
 | Option | Effect |
 |---|---|
-| `reverse:=false` | (`truck_nav_run.sh` only) Forward only: Dubins planning, RPP and the gate refuse reverse. Default `true`: Reeds-Shepp planning, RPP follows reverse segments, the gate allows reverse up to 0.15 m/s (blind, see Known limits) |
+| `reverse:=false` | (`truck_nav_run.sh` only) Never reverse: the planner, both controllers and the gate refuse it. Default `true`: forward driving is planned first; reversing (up to 0.15 m/s, blind, see Known limits) is used only when no forward path exists or the truck is stuck |
 | `localization:=ground_truth` | **Cheating baseline**: drive on the simulator's true pose instead of LiDAR odometry + BNO055 (default `sensors`). Comparison only; `check_no_cheat` fails in this mode |
 | `lidar_full_res:=true` | 255 x 192 samples (real D1R resolution) instead of 128 x 96 |
 | `payload_mass:=0.8` | Total payload in kg, **including** the 0.22 kg LiDAR |
@@ -152,18 +152,26 @@ Check `max_abs_y_m` (it must leave the centre line by more than 0.226 m to clear
   behind or beside the truck are never cleared. In 3D, a ray passing *over* a low box does not erase
   it. Local costmap: 3 x 3 m rolling, 5 cm cells. Global costmap: the planning area, 5 cm cells. Inflation
   radius 0.30 m (just over the footprint's 0.24 m circumscribed radius), cost scaling 10.
-- **Planner:** Smac Hybrid-A*, REEDS_SHEPP (forward and reverse; reverse costs 3x, so it is
-  used for 3-point turns and tight spots rather than long stretches), DUBIN with
-  `reverse:=false`. Minimum turning radius 0.40 m. The geometric
+- **Planner:** Smac Hybrid-A*, two instances. `GridBased` (DUBIN, forward only) is always tried
+  first. `GridBasedReverse` (REEDS_SHEPP, reverse costs 3x) is used only when no forward path
+  exists, or to back out after the controller got stuck (see Replanning). Reeds-Shepp search on
+  every plan added 5-10 cm reverse jogs at the start of ordinary paths, and a higher reverse cost
+  (tried up to 30x) did not remove them. Minimum turning radius 0.40 m. The geometric
   radius is L / tan(30 deg) = 0.19 / 0.577 = 0.33 m, but Gazebo's AckermannSteering clamps
   commands to L / sin(30 deg) = 0.38 m, plus 5 % margin.
-- **Controller:** Regulated Pure Pursuit, 0.3 m/s, follows reverse path segments
-  (`allow_reversing`, off with `reverse:=false`), no rotate-in-place. Lookahead
+- **Controller:** Regulated Pure Pursuit, 0.3 m/s, no rotate-in-place, two instances:
+  `FollowPath` never reverses and follows forward paths; `FollowPathReverse`
+  (`allow_reversing`) follows only paths from `GridBasedReverse`. With reversing allowed on
+  every path, RPP backed up whenever its lookahead point fell behind the truck (after replans,
+  near goals): 11 small reverse moves in one run on paths with no reverse in them. Lookahead
   0.25-0.5 m (was 0.35-0.8): a longer one cut corners into obstacles and aborted with
   "collision ahead". MPPI (Ackermann model) was tried and rejected: untuned, it drifted into a
   cone on the first goal.
 - **Replanning** (`behavior_trees/to_pose.xml`): every 3 s from the current pose, or at once when
-  the goal changes or the path is blocked. On failure it replans up to 3 more times. The costmaps
+  the goal changes or the path is blocked, forward first, then with reversing. The behaviour tree
+  remembers which planner made the path and picks the matching controller. If following fails
+  (e.g. "collision ahead" when wedged beside an obstacle), it plans with reversing allowed and
+  keeps that path for 3 s to back out, up to 3 times. The costmaps
   are never cleared: the forward-only LiDAR would not see cleared side/rear obstacles again.
 - **Safety gate** (`cmd_gate`, adapted from the boat's thrust adapter): Nav2 publishes
   `/nav/cmd_vel`; only the gate drives `/cmd_vel`. It starts disarmed, and `/nav/arm` needs fresh
@@ -200,6 +208,13 @@ Used by default by `truck_nav_run.sh` and `truck_run.sh`.
   on a wall slide along with the truck, the wall "looks unchanged", and up to 35 % of the travel
   was lost (errors up to 0.39 m, which broke 3-point turns). On the same recorded room drives
   VGICP had 2-3 mm mean error vs 127-132 mm, at about 2 ms per scan.
+- **Facing a single wall** (degeneracy): with only one flat wall in view, motion along that wall
+  cannot be measured. GICP's Hessian shows it (weakest/strongest translation eigenvalue ~0.01,
+  vs 0.5-0.96 normally); without handling, it once slid 2.4 m along a wall in about 1 s. Now,
+  below a ratio of 0.1 the step along the weak direction comes from the motion prediction
+  (previous step, decayed 0.8 per scan) instead of GICP, and every step is capped at 0.06 m per
+  scan (0.6 m/s, twice the top speed). Replaying that recording: max error 0.063 m instead of
+  2.9 m. Settings `gicp.degenerate_ratio`, `gicp.degenerate_decay`, `gicp.max_step`.
   Node: `lidar_odometry` -> `/lidar_odom` (no TF). Settings: `config/lidar_odometry.yaml`
   (`backend: kiss` switches back to KISS-ICP for comparison).
   Rejected earlier: `pointcloud_to_laserscan` + slam_toolbox (a 140 deg 2D slice of a sparse
@@ -261,7 +276,8 @@ Arrival heading: a click has no heading, and a car-like truck may need a loop or
 to arrive at an arbitrary one. The bridge asks the Nav2 planner (Hybrid-A*, planning only) for
 paths at 8-9 arrival headings: the shortest forward-only (Dubins) heading whose footprint fits at
 the goal, plus every 45 deg. It sends the goal whose path is cheapest, counting reverse metres
-double. A click with no path at any heading is rejected ("no path found from here").
+double. Forward-only paths are tried first; headings are planned with reversing allowed only if
+none has a forward path. A click with no path at any heading is rejected ("no path found from here").
 
 How it works: the plugin intersects the camera ray with the ground plane z = 0 and publishes the
 world point. The bridge converts it to `map` with the start pose from `truck.yaml` (`spawn`),
@@ -373,14 +389,14 @@ are removed. The box is the body, the wheels at full lock and the LiDAR, plus `m
 - **Navigation is lightly tested and untuned** (see the status box at the top).
 - **Reversing is blind.** The D1R cannot see behind, so reverse moves rely on what the costmap
   remembers from earlier views, and the gate's LiDAR stop only covers forward motion. Reverse is
-  capped at 0.15 m/s; anything that moves in behind the truck will be hit. `reverse:=false` for
-  forward only (also 8/8 in the click test, but more looping).
+  capped at 0.15 m/s and only used when needed; anything that moves in behind the truck will be
+  hit. `reverse:=false` to never reverse (then a wedged truck stays stuck).
 - **Open areas.** On recorded drives in the open `world.yaml` (few objects, no walls) VGICP was
   slightly *worse* than KISS-ICP (mean 0.55-0.70 m vs 0.39-0.68 m); both are poor there because the LiDAR often
   sees almost nothing. Navigation is only tested in the walled room.
-- **Single-wall degeneracy.** With KISS-ICP, one run with mostly one flat wall in view drifted
-  2.9 m. The goal that triggered it is now reached with VGICP, but this case was not tested on
-  purpose, and degeneracy is not detected.
+- **Single-wall degeneracy** is handled by holding the predicted motion along the wall (see C),
+  which is a guess: if the truck changes speed while facing only a wall, that error stays in the
+  estimate. It is bounded by the step cap, not corrected later (there is no loop closure).
 - **The forward-only LiDAR** never sees beside or behind the truck, so obstacles there are known
   only if seen earlier.
 - **Drive is velocity-controlled.** AckermannSteering sets wheel speeds directly; motor torque and

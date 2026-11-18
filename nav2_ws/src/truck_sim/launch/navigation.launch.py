@@ -51,14 +51,15 @@ def launch_setup(context):
         PythonLaunchDescriptionSource(os.path.join(share, 'launch', 'truck.launch.py')),
         launch_arguments={name: value(name) for name in PASS_THROUGH}.items())]
 
-    # reverse:=true: Reeds-Shepp planning, RPP follows reverse segments, the gate allows reverse.
+    # reverse:=true: Reeds-Shepp fallback planner (used when no forward path exists), RPP follows
+    # reverse segments, the gate allows reverse.
     reverse = value('reverse').lower() == 'true'
     for package, name in NAV2_NODES:
         overrides = {'use_sim_time': True}
         if name == 'planner_server':
-            overrides['GridBased.motion_model_for_search'] = 'REEDS_SHEPP' if reverse else 'DUBIN'
+            overrides['GridBasedReverse.motion_model_for_search'] = 'REEDS_SHEPP' if reverse else 'DUBIN'
         if name == 'controller_server':
-            overrides['FollowPath.allow_reversing'] = reverse
+            overrides['FollowPathReverse.allow_reversing'] = reverse
         if name == 'map_server':
             overrides['yaml_filename'] = map_yaml
         if name in ('controller_server', 'bt_navigator'):
@@ -96,7 +97,8 @@ def launch_setup(context):
                                 'start_x': float(spawn['x']), 'start_y': float(spawn['y']),
                                 'start_yaw': math.radians(float(spawn['yaw_deg'])),
                                 'footprint': [x_min - pad, x_max + pad, half_width + pad],
-                                'min_turning_radius': 0.40}]))
+                                'min_turning_radius': 0.40,
+                                'reverse_planner_id': 'GridBasedReverse' if reverse else ''}]))
     if value('rviz').lower() == 'true':
         actions.append(Node(package='rviz2', executable='rviz2', output='log',
                             arguments=['-d', os.path.join(share, 'rviz', 'navigation.rviz')],

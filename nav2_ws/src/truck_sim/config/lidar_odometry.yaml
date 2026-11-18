@@ -16,6 +16,12 @@ lidar_odometry:
     gicp.voxel: 0.1
     gicp.max_correspondence: 0.3
     gicp.num_threads: 2
+    # Single-wall degeneracy: if the weakest/strongest translation eigenvalue of the match is below
+    # degenerate_ratio, the step along that direction is the previous step x degenerate_decay.
+    # Every step is capped at max_step metres per scan (0.06 at 10 Hz = 0.6 m/s, 2x top speed).
+    gicp.degenerate_ratio: 0.1
+    gicp.degenerate_decay: 0.8
+    gicp.max_step: 0.06
     # KISS-ICP (backend kiss). Its defaults target 100 m car LiDARs; much finer here.
     kiss.voxel_size: 0.05
     kiss.max_points_per_voxel: 20

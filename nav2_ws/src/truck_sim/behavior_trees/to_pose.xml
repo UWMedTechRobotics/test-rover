@@ -4,8 +4,17 @@
        LiDAR sees on the way.
        If following or planning fails, replan up to 3 more times. The costmaps are NOT cleared:
        the D1R only looks forward, so cleared obstacles beside and behind the truck would never
-       be seen again. -->
+       be seen again.
+       Normal planning is forward only (GridBased, Dubins). Reverse-capable planning
+       (GridBasedReverse, Reeds-Shepp) is used only (1) when no forward path exists, or (2) as the
+       recovery after following failed, e.g. wedged beside an obstacle with "collision ahead".
+       Each path is followed by the matching controller ({controller}): FollowPath never reverses,
+       FollowPathReverse may. The recovery path is kept for 3 s (PathExpiringTimer), long enough to back out, then
+       forward planning resumes. Reeds-Shepp search on every plan added 5-10 cm reverse jogs at the
+       start of ordinary paths (not removed by reverse_penalty up to 30). -->
   <BehaviorTree ID="MainTree">
+    <Sequence>
+    <SetBlackboard output_key="controller" value="FollowPath"/>
     <RecoveryNode number_of_retries="3" name="NavigateRecovery">
       <PipelineSequence name="PlanAndFollow">
         <RateController hz="2.0">
@@ -19,12 +28,25 @@
               </Inverter>
               <IsPathValid path="{path}"/>
             </ReactiveSequence>
-            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+            <Fallback name="ForwardThenReverse">
+              <Sequence>
+                <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+                <SetBlackboard output_key="controller" value="FollowPath"/>
+              </Sequence>
+              <Sequence>
+                <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBasedReverse"/>
+                <SetBlackboard output_key="controller" value="FollowPathReverse"/>
+              </Sequence>
+            </Fallback>
           </Fallback>
         </RateController>
-        <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="goal_checker"/>
+        <FollowPath path="{path}" controller_id="{controller}" goal_checker_id="goal_checker"/>
       </PipelineSequence>
-      <ComputePathToPose name="ReplanFromHere" goal="{goal}" path="{path}" planner_id="GridBased"/>
+      <Sequence name="BackOutOrReplan">
+        <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBasedReverse"/>
+        <SetBlackboard output_key="controller" value="FollowPathReverse"/>
+      </Sequence>
     </RecoveryNode>
+    </Sequence>
   </BehaviorTree>
 </root>

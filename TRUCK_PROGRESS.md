@@ -1,5 +1,47 @@
 # Truck simulation progress
 
+## 2026-11-18: reverse only when needed; single-wall degeneracy
+
+User report: "it's reversing when not needed, it looks stupid". Two causes, both measured:
+
+1. **Planner jogs.** Planning every path with REEDS_SHEPP added 5-10 cm reverse moves at the
+   start of ordinary paths: for 3 of 8 test clicks, no arrival heading had a jog-free path.
+   reverse_penalty 10 and 30 did not remove them. Now two planners: `GridBased` (DUBIN) is always
+   tried first; `GridBasedReverse` (REEDS_SHEPP) only if no forward path exists, or as the
+   recovery after following failed (to back out when wedged). The click bridge does the same.
+2. **Controller blips.** With forward-only paths, RPP with `allow_reversing` still reversed 11
+   times (5-35 cm) in one run, whenever its lookahead point fell behind the truck (right after
+   replans, near goals). The paths had no cusps. Now two RPP instances: `FollowPath` (never
+   reverses) and `FollowPathReverse`; the behaviour tree picks the one matching the planner
+   that produced the current path (`{controller}` on the blackboard).
+
+Forward-first planning without a reverse recovery got wedged beside the low cone ("collision
+ahead") and then failed every later goal (2/8), so the recovery is needed.
+
+Single-wall degeneracy (seen in 2 of 5 runs during this work, 1 m and 2.9 m drift): facing one
+wall, GICP cannot measure motion along it (weakest/strongest translation eigenvalue ~0.01, normally
+0.5-0.96) and slid 2.4 m in about 1 s. Now the step along a weak direction comes from the decayed
+motion prediction and every step is capped at 0.06 m per scan. Replaying the 2.9 m recording:
+max 0.063 m. The node logs a warning while degenerate.
+
+8-click room test (one run each):
+
+| Setup | Reached | Reverse moves | Max loc. error |
+|---|---|---|---|
+| Reeds-Shepp everywhere (previous commit) | 8/8 | not counted | 0.057 m |
+| Forward first, no reverse recovery | 2/8 | 0 | - |
+| Forward first + reverse recovery, 4 runs | 8/8, 8/8, 7/8, 8/8 | 3 / - / 2 / 11 (5-35 cm blips) | 1.21 / 0.08 / 2.9 / 0.17 m |
+| + RPP never reverses on forward paths + degeneracy handling, run 6 | 8/8 | 0 | 0.081 m |
+| Same setup, run 7 | 7/7 driven* | 1 (15 cm back-out after collision ahead) | 0.037 m |
+
+\* The first click came 8 s after launch, before the gate's "three fresh clouds and one second of
+stable inputs"; arming was refused correctly. Test-script timing, not a navigation failure.
+
+Unit tests: 50 passed (45 + 1 skipped without small_gicp / ROS).
+
+Not tested: repeatability beyond these runs; a deliberate single-wall drive with speed changes;
+anything appearing behind the truck while it backs out; the real truck.
+
 ## 2026-11-17 (later): VGICP LiDAR odometry; reversing on by default
 
 KISS-ICP (point-to-point) under-read motion along walls, which broke reversing. Replaced by VGICP

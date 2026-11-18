@@ -39,3 +39,34 @@ def test_reset_restarts_at_origin():
         odom.register(room_scan(0.05 * i, 0.0, rng))
     odom.reset()
     assert np.allclose(odom.register(room_scan(1.0, 0.0, rng)), np.eye(4))
+
+
+def single_wall_scan(rng):
+    """Only a wall at x = 1.2 m (facing it): motion along y is unobservable."""
+    yy, zz = rng.uniform(-1.5, 1.5, 1500), rng.uniform(0.05, 0.5, 1500)
+    return np.column_stack([np.full(1500, 1.2), yy, zz])
+
+
+def test_constrain_step_keeps_prediction_in_weak_direction():
+    odom = GicpOdometry()
+    hessian = np.diag([1.0, 1.0, 1.0, 5e4, 10.0, 5e4])  # y translation weak
+    step = odom.constrain_step(np.array([0.01, 0.05, 0.0]), np.array([0.02, 0.01, 0.0]), hessian)
+    assert odom.degenerate
+    assert step[0] == pytest.approx(0.01) and step[1] == pytest.approx(0.8 * 0.01)
+
+
+def test_constrain_step_caps_speed_and_leaves_good_scans_alone():
+    odom = GicpOdometry(max_step=0.06)
+    good = np.diag([1.0, 1.0, 1.0, 5e4, 4e4, 5e4])
+    assert np.allclose(odom.constrain_step(np.array([0.02, 0.01, 0.0]), np.zeros(3), good), [0.02, 0.01, 0.0])
+    assert not odom.degenerate
+    assert np.linalg.norm(odom.constrain_step(np.array([0.3, 0.0, 0.0]), np.zeros(3), good)) == pytest.approx(0.06)
+
+
+def test_single_wall_does_not_run_away():
+    rng = np.random.default_rng(2)
+    odom = GicpOdometry()
+    for _ in range(30):  # standing still in front of one wall
+        pose = odom.register(single_wall_scan(rng))
+    assert odom.degenerate
+    assert np.linalg.norm(pose[:2, 3]) < 0.05

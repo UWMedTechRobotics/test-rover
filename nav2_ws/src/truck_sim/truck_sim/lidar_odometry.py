@@ -69,7 +69,10 @@ class LidarOdometry(Node):
         self.gicp_cfg = dict(downsampling=float(p('gicp.downsampling', 0.05)),
                              voxel=float(p('gicp.voxel', 0.1)),
                              max_correspondence=float(p('gicp.max_correspondence', 0.3)),
-                             num_threads=int(p('gicp.num_threads', 2)))
+                             num_threads=int(p('gicp.num_threads', 2)),
+                             degenerate_ratio=float(p('gicp.degenerate_ratio', 0.1)),
+                             degenerate_decay=float(p('gicp.degenerate_decay', 0.8)),
+                             max_step=float(p('gicp.max_step', 0.06)))
         self.kiss_cfg = dict(voxel_size=float(p('kiss.voxel_size', 0.05)),
                              max_points_per_voxel=int(p('kiss.max_points_per_voxel', 20)),
                              initial_threshold=float(p('kiss.initial_threshold', 0.5)),
@@ -115,6 +118,9 @@ class LidarOdometry(Node):
             if not self.was_tracking:
                 self.odom.last_delta = np.eye(4)  # the gate stopped the truck while blind
             self.odom.register(xyz)
+            if getattr(self.odom, 'degenerate', False):
+                self.get_logger().warn('LiDAR sees mostly one flat surface: motion along it is '
+                                       'predicted, not measured', throttle_duration_sec=5.0)
         else:
             # Only floor in view: x/y is unobservable. Hold the last pose (so the EKF does not
             # extrapolate its velocity) and report tracking=false; the gate disarms if it lasts.

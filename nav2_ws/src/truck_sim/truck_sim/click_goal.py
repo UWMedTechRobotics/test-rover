@@ -7,7 +7,8 @@ Gazebo transport (from the TruckClickToNavigate GUI plugin):
 
 Arrival heading: candidates are planned with Nav2's planner (Hybrid-A*, no driving) and the
 shortest real path is sent (reverse metres count double), so the truck does not loop to reach
-an arbitrary heading.
+an arbitrary heading. Forward-only planning is tried first; the reverse-capable planner only
+when no heading has a forward path (otherwise it adds small reverse jogs to normal paths).
 
 Sensor-only inputs: the truck pose comes from TF map -> base_link (the EKF on LiDAR odometry +
 BNO055), obstacles from Nav2's LiDAR global costmap. The click is converted to `map` with the
@@ -55,7 +56,9 @@ class ClickGoal(Node):
         self.tf_listener = TransformListener(self.tf, self)
         self.action = ActionClient(self, NavigateToPose, '/navigate_to_pose')
         self.planner = ActionClient(self, ComputePathToPose, '/compute_path_to_pose')
-        self.planner_id = p('planner_id', 'GridBased')
+        self.planner_id = p('planner_id', 'GridBased')  # forward only (Dubins)
+        # Tried only when no heading has a forward path; '' = never reverse.
+        self.reverse_planner_id = p('reverse_planner_id', 'GridBasedReverse')
         self.arm = self.create_client(SetBool, '/nav/arm')
         self.grid = None
         self.goal_handle = None
@@ -183,6 +186,9 @@ class ClickGoal(Node):
         else:
             self.choose_heading(x, y, headings, [], generation)
 
+    def planners(self):
+        return [self.planner_id] + ([self.reverse_planner_id] if self.reverse_planner_id else [])
+
     def after_cancel(self, future, x, y, headings, generation):
         if generation != self.generation:
             return
@@ -192,26 +198,32 @@ class ClickGoal(Node):
             return
         self.choose_heading(x, y, headings, [], generation)
 
-    def choose_heading(self, x, y, headings, results, generation):
-        """Plan each candidate heading in turn (async); then drive the shortest one."""
+    def choose_heading(self, x, y, headings, results, generation, phase=0):
+        """Plan each candidate heading in turn (async); then drive the shortest one.
+
+        phase 0 uses the forward-only planner; phase 1 (reverse allowed) runs only if no heading
+        had a forward path."""
         if generation != self.generation:
             return
+        planners = self.planners()
         if len(results) < len(headings):
             yaw = headings[len(results)]
             if not results:
-                self.status(f'Destination ({x:.2f}, {y:.2f}) m: planning {len(headings)} arrival headings...')
+                kind = 'with reversing' if phase else 'forward'
+                self.status(f'Destination ({x:.2f}, {y:.2f}) m: planning {len(headings)} arrival '
+                            f'headings ({kind})...')
             goal = ComputePathToPose.Goal()
             goal.goal.header.frame_id = 'map'
             goal.goal.pose.position.x, goal.goal.pose.position.y = x, y
             goal.goal.pose.orientation.z, goal.goal.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
-            goal.planner_id = self.planner_id
+            goal.planner_id = planners[phase]
             goal.use_start = False
 
             def done(handle_future):
                 handle = handle_future.result()
                 if not handle.accepted:
                     results.append(math.inf)
-                    self.choose_heading(x, y, headings, results, generation)
+                    self.choose_heading(x, y, headings, results, generation, phase)
                     return
                 handle.get_result_async().add_done_callback(lambda f: finished(f))
 
@@ -219,17 +231,20 @@ class ClickGoal(Node):
                 poses = result_future.result().result.path.poses
                 length = path_cost(poses) if poses else math.inf
                 results.append(length)
-                self.choose_heading(x, y, headings, results, generation)
+                self.choose_heading(x, y, headings, results, generation, phase)
 
             self.planner.send_goal_async(goal).add_done_callback(done)
             return
         length, yaw = min(zip(results, headings))
+        if not math.isfinite(length) and phase + 1 < len(planners):
+            self.choose_heading(x, y, headings, [], generation, phase + 1)
+            return
         if not math.isfinite(length):
             self.busy = False
             self.status(f'Rejected ({x:.2f}, {y:.2f}) m: no path found from here '
                         f'(tried {len(headings)} arrival headings). Try a goal with more room.')
             return
-        self.get_logger().info(f'Heading {math.degrees(yaw):.0f} deg, path cost {length:.2f} m '
+        self.get_logger().info(f'Heading {math.degrees(yaw):.0f} deg, {planners[phase]}, path cost {length:.2f} m '
                                f'(candidates: {[round(v, 2) for v in results]})')
         self.request(x, y, yaw, generation)
 
