@@ -26,7 +26,7 @@ PASS_THROUGH = ['config', 'world_config', 'obstacles', 'gui', 'lidar_full_res', 
                 'lidar_pitch_deg', 'lidar_imu', 'localization']
 NAV2_NODES = [('nav2_map_server', 'map_server'), ('nav2_planner', 'planner_server'),
               ('nav2_controller', 'controller_server'), ('nav2_bt_navigator', 'bt_navigator'),
-              ('nav2_waypoint_follower', 'waypoint_follower')]
+              ('nav2_waypoint_follower', 'waypoint_follower'), ('nav2_behaviors', 'behavior_server')]
 ODOM_TOPIC = {'ground_truth': '/ground_truth/odom', 'sensors': '/odometry/filtered'}
 
 
@@ -85,6 +85,7 @@ def launch_setup(context):
                             # No LiDAR odometry in the ground-truth baseline.
                             'lidar_tracking_topic': '/lidar_odom/tracking' if localization == 'sensors' else '',
                             'footprint': [x_min - pad, x_max + pad, half_width + pad],
+                            'lidar_half_fov_deg': max(abs(float(v)) for v in cfg['lidar']['horizontal_fov_deg']),
                             'mount_xyz': [float(mount['x']), float(mount['y']), float(mount['z'])],
                             'mount_rpy': [math.radians(mount[k]) for k in
                                           ('roll_deg', 'pitch_deg', 'yaw_deg')]}]))

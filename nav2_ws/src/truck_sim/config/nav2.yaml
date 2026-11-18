@@ -291,6 +291,24 @@ waypoint_follower:
       waypoint_pause_duration: 200
 
 # Safety gate between Nav2 (/nav/cmd_vel) and the truck (/cmd_vel). Starts DISARMED.
+behavior_server:
+  ros__parameters:
+    use_sim_time: true
+    enable_stamped_cmd_vel: false
+    local_costmap_topic: local_costmap/costmap_raw
+    local_footprint_topic: local_costmap/published_footprint
+    global_costmap_topic: global_costmap/costmap_raw
+    global_footprint_topic: global_costmap/published_footprint
+    cycle_frequency: 10.0
+    behavior_plugins: [backup]             # recovery in behavior_trees/to_pose.xml
+    backup:
+      plugin: nav2_behaviors::BackUp       # straight back; checked against the local costmap
+    local_frame: odom
+    global_frame: map
+    robot_base_frame: base_link
+    transform_tolerance: 0.2
+    simulate_ahead_time: 1.0
+
 truck_cmd_gate:
   ros__parameters:
     use_sim_time: true
@@ -309,3 +327,13 @@ truck_cmd_gate:
     stop_reserve: 0.12                     # always keep this much clear ahead of the bumper
     reaction_time: 0.3
     deceleration: 0.8                      # m/s^2 assumed for the stopping distance
+    # Approaching-obstacle stop: consecutive scans compared with the truck's own motion removed
+    # (odometry), in 16 directions around the footprint. Stops if something within watch_range
+    # closes in faster than min_closing_speed with time to contact below max_time_to_contact,
+    # on confirm_scans scans in a row; holds the stop for approach_hold s after the last one.
+    # Only what the LiDAR sees (140 deg ahead) counts: nothing from behind.
+    approach_watch_range: 1.0              # m from the footprint
+    approach_min_closing_speed: 0.4        # m/s; the truck itself drives at most 0.3
+    approach_max_time_to_contact: 1.0      # s
+    approach_confirm_scans: 2
+    approach_hold: 1.0                     # wall s

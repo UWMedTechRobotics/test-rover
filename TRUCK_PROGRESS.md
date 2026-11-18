@@ -1,5 +1,39 @@
 # Truck simulation progress
 
+## 2026-11-18 (later): moving obstacles
+
+Test with a Gazebo-moved 0.3 x 0.3 x 0.5 m box (truck sees it via LiDAR only; ground truth only
+measures the gap), truck at 0.3 m/s down the free y = 1.5 lane. First run found three problems:
+a box appearing 0.35 m ahead made Nav2 give up (3 instant "collision ahead" retries); a box
+walking in at 1.2 m/s hit the truck at full speed (the gate only looked at the swept strip
+ahead); and a removed obstacle stayed marked ("ghost").
+
+Changes:
+- **Recovery** (`to_pose.xml`, up to 5 times): wait 2 s, back up 0.25 m (`behavior_server`
+  BackUp, new node), clear the local costmap, replan forward first. Backing up must come before
+  the clear: clearing first made the space behind "unknown" and BackUp refused ("Collision
+  Ahead - Exiting DriveOnHeading"). The local clear is needed because a crossing obstacle leaves
+  its whole track marked above LiDAR height, where no ray clears it; without it the 1.2 m/s run
+  failed after the stop (6 x collision ahead).
+- **Approaching-obstacle stop** in `cmd_gate` (`core.approaching_obstacle`, unit-tested): 16
+  directions around the footprint, previous scan moved into the current frame with EKF odometry,
+  only points that were inside the previous field of view; stop 1 s if closing > 0.4 m/s and time
+  to contact < 1 s within 1 m, on 2 scans in a row.
+
+Final run (one per scenario except where noted):
+
+| Scenario | Result | Gap |
+|---|---|---|
+| Box appears 0.35 m ahead | reached (stop, wait, back up 0.25 m, around) | 0.15 m |
+| Box walks in at 1.2 m/s, aimed at the truck (3 runs) | truck stopped (0.00 m/s) when it arrived; reached all 3 | 0 (walked into the stopped truck) |
+| Box appears 0.8 m ahead | reached | 0.25 m |
+| Box crosses at 0.4 m/s | approach stop, back up, reached | 0.15 m |
+| Box vanishes beside the truck | reached; 18/25 cells still marked (global ghost) | 0.22 m |
+| Static 8-click test | 8/8, **0 approach stops**, 0 reverse, check_no_cheat PASS, loc. max 0.074 m | - |
+
+Unit tests: 56 passed. Not done: global-costmap ghosts (option C), anything from behind,
+tracking/prediction, repeated runs per scenario, the real truck.
+
 ## 2026-11-18: reverse only when needed; single-wall degeneracy
 
 User report: "it's reversing when not needed, it looks stupid". Two causes, both measured:

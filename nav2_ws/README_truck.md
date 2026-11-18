@@ -12,7 +12,11 @@ window on the Intel GPU, an arming gate, and the same LiDAR contract (`/lidar/po
 > for were reached (one more click came too early and the safety gate correctly refused to arm).
 > The truck reverses only when it has to: 0 reverse moves in one run, one 15 cm back-out in the
 > other. Localization error: max 0.08 m (`pose_error`, VGICP LiDAR odometry + BNO055). It stops
-> 0.1-0.16 m from each click (goal tolerance). Two runs is not a repeatability study. In the open
+> 0.1-0.16 m from each click (goal tolerance). Two runs is not a repeatability study.
+> **Moving obstacles** (2026-11-18, one run each, see "Moving obstacles"): a box appearing
+> 0.35 m ahead, or walking across the path at 0.4 or 1.2 m/s, is stopped for (the truck is
+> standing still when a 1.2 m/s walker aimed at it arrives) and the goal is still reached.
+> Nothing behind the truck is seen. In the open
 > `world.yaml` the forward-only LiDAR often sees only floor; the truck then stops
 > (`lidar_odometry_lost`) instead of driving blind. See `TRUCK_PROGRESS.md` (repository root).
 
@@ -170,16 +174,25 @@ Check `max_abs_y_m` (it must leave the centre line by more than 0.226 m to clear
 - **Replanning** (`behavior_trees/to_pose.xml`): every 3 s from the current pose, or at once when
   the goal changes or the path is blocked, forward first, then with reversing. The behaviour tree
   remembers which planner made the path and picks the matching controller. If following fails
-  (e.g. "collision ahead" when wedged beside an obstacle), it plans with reversing allowed and
-  keeps that path for 3 s to back out, up to 3 times. The costmaps
-  are never cleared: the forward-only LiDAR would not see cleared side/rear obstacles again.
+  (e.g. "collision ahead" when something appeared close in front), it recovers up to 5 times:
+  wait 2 s, back up 0.25 m at 0.1 m/s (Nav2 `behavior_server` BackUp, through the gate; with
+  `reverse:=false` the gate refuses and it just times out), clear the **local** costmap, then
+  replan forward first. The local costmap (3 x 3 m) is only used for collision checks; clearing
+  it removes "ghost" marks left above LiDAR height by something that crossed in front. The
+  **global** costmap is never cleared: the forward-only LiDAR would not see cleared side/rear
+  obstacles again.
 - **Safety gate** (`cmd_gate`, adapted from the boat's thrust adapter): Nav2 publishes
   `/nav/cmd_vel`; only the gate drives `/cmd_vel`. It starts disarmed, and `/nav/arm` needs fresh
   pose and LiDAR plus three good clouds and one second of stable inputs. Stale pose (0.5 s),
   LiDAR (1.0 s) or LiDAR odometry not tracking (1.0 s, `lidar_odometry_lost`) **latches disarmed**.
   Reverse is capped at 0.15 m/s (refused with `reverse:=false`); the LiDAR obstacle stop only
   covers forward motion, because the D1R cannot see behind. Command loss (0.5 s) or a real return inside the footprint
-  swept over the stopping distance stops the truck. It caps speed at 0.3 m/s and limits curvature
+  swept over the stopping distance stops the truck. So does an **approaching obstacle**:
+  consecutive scans are compared in 16 directions around the footprint, with the truck's own
+  motion (EKF odometry) removed, and the truck stops for 1 s if something within 1 m closes in
+  faster than 0.4 m/s with under 1 s to contact (2 scans in a row; `approach_*` in `nav2.yaml`).
+  Static obstacles never trigger it (0 stops in the 8-click test); obstacles coming into view at
+  the edge of the 140 deg field of view are ignored, not mistaken for approaching. It caps speed at 0.3 m/s and limits curvature
   to 1 / 0.40 m. Status: `ros2 topic echo /nav/safety_status`. While disarmed the gate is silent,
   so keyboard teleop still works. **Do not teleop while armed**: both would drive `/cmd_vel`.
 - All values are in `config/nav2.yaml` (Nav2 + gate), with comments.
@@ -366,6 +379,25 @@ Self-filter: points inside a box around the truck (in `base_link`, so a tilted L
 are removed. The box is the body, the wheels at full lock and the LiDAR, plus `margin` and
 3 x the range noise: x -0.067 to 0.257, y +/-0.128, z -0.04 to 0.182 m.
 
+### Moving obstacles
+
+Tested in `world_room.yaml` with a 0.3 x 0.3 x 0.5 m box that Gazebo moves (the truck only sees
+it through the LiDAR; ground truth only measures the gap). Truck driving at 0.3 m/s down the free
+y = 1.5 lane to (5.0, 1.5). (The test script was a development tool and is not in the repo.)
+
+| Scenario | Before (2026-11-18 morning) | Now |
+|---|---|---|
+| Box appears 0.8 m ahead | reached, 0.34 m gap | reached, 0.25 m gap |
+| Box appears 0.35 m ahead | gate stopped (0.24 m gap), then Nav2 gave up | stopped, waited, backed up, reached (0.15 m gap) |
+| Box crosses 1.6 m ahead at 0.4 m/s | reached, 0.27 m gap | approach stop, reached (0.15 m gap) |
+| Box walks into the path at 1.2 m/s, aimed at the truck | **hit at full speed (0.3 m/s)** | truck **stopped (0 m/s)** before the box reached it; goal reached (3 runs) |
+| Box vanishes while the truck is beside it | old spot stays marked (15/25 cells) | unchanged (18/25): routed around it |
+
+A box aimed at the truck still touches it: the truck can only stop, not dodge. What is not
+handled: anything approaching from behind or beside outside the 140 deg view; ghosts in the
+**global** costmap (a removed obstacle beside or behind the truck stays marked and can block a
+narrow passage); faster than about 1.5 m/s (two scans to confirm, 0.1 s each).
+
 ## Troubleshooting
 
 | Symptom | Likely cause and fix |
@@ -385,6 +417,9 @@ are removed. The box is the body, the wheels at full lock and the LiDAR, plus `m
 | Truck does not move with teleop | Click the teleop terminal. If Nav2 is running and armed, disarm first. |
 
 ## Known limits
+
+- **Moving obstacles** are detected, not tracked or predicted (see "Moving obstacles"). The truck
+  stops for them but does not plan around where they are going, and sees nothing behind it.
 
 - **Navigation is lightly tested and untuned** (see the status box at the top).
 - **Reversing is blind.** The D1R cannot see behind, so reverse moves rely on what the costmap

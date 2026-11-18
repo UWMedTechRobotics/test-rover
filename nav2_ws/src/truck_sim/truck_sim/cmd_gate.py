@@ -3,7 +3,9 @@
 Adapted from the boat's thrust_adapter. Starts DISARMED. Arming (/nav/arm) needs fresh pose and
 LiDAR, three good clouds and one second of stable inputs. A stale pose, LiDAR or LiDAR odometry
 (/lidar_odom/tracking false: only floor in view) while armed latches DISARMED (explicit re-arm required). Command loss, or real LiDAR returns inside the
-swept footprint over the stopping distance, command a stop without disarming.
+swept footprint over the stopping distance, command a stop without disarming. So does an
+obstacle closing in on the truck (from any side the LiDAR sees) faster than the truck's own
+motion explains, e.g. a person walking into its path: see core.approaching_obstacle.
 Watchdogs run on wall time so they still fire if the simulation stalls.
 
 While armed the gate publishes /cmd_vel at 20 Hz. After disarming it publishes zero for one
@@ -28,7 +30,7 @@ from std_msgs.msg import Bool, String
 from std_srvs.srv import SetBool
 
 from .config_tools import rotation_from_rpy
-from .core import Sample, band_points, imminent_obstacle, limit_command
+from .core import Sample, approaching_obstacle, band_points, imminent_obstacle, limit_command
 
 
 class CmdGate(Node):
@@ -49,8 +51,21 @@ class CmdGate(Node):
                              reaction_time=float(p('reaction_time', 0.3)),
                              deceleration=float(p('deceleration', 0.8)))
         self.footprint = tuple(p('footprint', [-0.04, 0.23, 0.09]))  # x_min, x_max, half_width
+        # Approaching-obstacle stop (moving obstacles). Consecutive scans are compared after
+        # removing the truck's own motion (odometry), so static obstacles never trigger it.
+        self.approach_cfg = dict(watch_range=float(p('approach_watch_range', 1.0)),
+                                 min_closing_speed=float(p('approach_min_closing_speed', 0.4)),
+                                 max_time_to_contact=float(p('approach_max_time_to_contact', 1.0)))
+        self.approach_confirm = int(p('approach_confirm_scans', 2))
+        self.approach_hold = float(p('approach_hold', 1.0))
+        self.half_fov = math.radians(float(p('lidar_half_fov_deg', 70.0)))
         self.mount_t = np.array(p('mount_xyz', [0.16, 0.0, 0.1235]), dtype=float)
-        self.mount_r = rotation_from_rpy(*p('mount_rpy', [0.0, 0.0, 0.0]))
+        mount_rpy = p('mount_rpy', [0.0, 0.0, 0.0])
+        self.mount_r = rotation_from_rpy(*mount_rpy)
+        self.lidar_xy_yaw = (float(self.mount_t[0]), float(self.mount_t[1]), float(mount_rpy[2]))
+        self.odom_pose = None          # (x, y, yaw) from the localization odometry
+        self.previous_scan = None      # (sim stamp, points xy, odom pose)
+        self.approach_count, self.approach_until, self.approach_info = 0, -math.inf, {}
 
         self.pose, self.lidar, self.lidar_odom = Sample(), Sample(), Sample()
         self.velocity = (0.0, 0.0)
@@ -98,6 +113,9 @@ class CmdGate(Node):
         # Signed: negative while reversing (an obstacle ahead must not stop backing away from it).
         speed = math.copysign(math.hypot(t.linear.x, t.linear.y), t.linear.x)
         yaw_rate = t.angular.z
+        q = msg.pose.pose.orientation
+        self.odom_pose = (msg.pose.pose.position.x, msg.pose.pose.position.y,
+                          math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
         if (all(math.isfinite(v) for v in (speed, yaw_rate))
                 and self.pose.update(time.monotonic(), stamp, self.sim_now())):
             self.velocity = speed, yaw_rate
@@ -116,6 +134,26 @@ class CmdGate(Node):
         if self.lidar.update(time.monotonic(), stamp, self.sim_now(), self.lidar_max_sim_age):
             self.points = band_points(xyz @ self.mount_r.T + self.mount_t, *self.band)
             self.good_clouds += 1
+            self.check_approach(stamp)
+
+    def check_approach(self, stamp):
+        if self.odom_pose is None:
+            return
+        current = (stamp, self.points[:, :2].copy(), self.odom_pose)
+        previous, self.previous_scan = self.previous_scan, current
+        if previous is None or not 0.0 < stamp - previous[0] < 0.5:
+            self.approach_count = 0
+            return
+        hit, closing, ttc, distance = approaching_obstacle(
+            previous[1], previous[2], current[1], current[2], stamp - previous[0], self.footprint,
+            self.lidar_xy_yaw, self.half_fov, **self.approach_cfg)
+        self.approach_count = self.approach_count + 1 if hit else 0
+        if self.approach_count >= self.approach_confirm:
+            self.approach_until = time.monotonic() + self.approach_hold
+            self.approach_info = dict(closing_speed=round(closing, 2), time_to_contact=round(ttc, 2),
+                                      distance=round(distance, 2))
+            self.get_logger().warn(f'Approaching obstacle: {self.approach_info}; stopping',
+                                   throttle_duration_sec=1.0)
 
     def input_fault(self):
         now, sim = time.monotonic(), self.sim_now()
@@ -176,6 +214,8 @@ class CmdGate(Node):
         if not reason and v >= 0.0 and imminent_obstacle(
                 self.points, max(self.velocity[0], v), w, self.footprint, **self.stop_cfg):
             reason = 'obstacle_stop'
+        if not reason and now < self.approach_until:
+            reason = 'approaching_obstacle'
         if self.armed:
             out = Twist()
             if not reason:
@@ -189,6 +229,7 @@ class CmdGate(Node):
             command_v=round(self.command[0], 3), command_w=round(self.command[1], 3),
             out_v=round(v, 3) if not reason else 0.0, out_w=round(w, 3) if not reason else 0.0,
             speed=round(self.velocity[0], 3), yaw_rate=round(self.velocity[1], 3),
+            approach=self.approach_info if now < self.approach_until else {},
             last_fault=self.last_fault, last_fault_details=self.last_fault_details))))
 
 

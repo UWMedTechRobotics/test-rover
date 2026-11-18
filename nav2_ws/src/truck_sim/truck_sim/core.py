@@ -84,3 +84,93 @@ def band_points(xyz_base, min_height, max_height):
     keep = np.isfinite(xyz_base).all(axis=1)
     keep &= (xyz_base[:, 2] >= min_height) & (xyz_base[:, 2] <= max_height)
     return xyz_base[keep]
+
+
+def footprint_distance(points_xy, footprint):
+    """Distance (m) of each base_link point (x, y) to the footprint rectangle; 0 inside."""
+    pts = np.asarray(points_xy, dtype=float).reshape(-1, 2)
+    x_min, x_max, half_width = footprint
+    dx = np.maximum(np.maximum(x_min - pts[:, 0], pts[:, 0] - x_max), 0.0)
+    dy = np.maximum(np.abs(pts[:, 1]) - half_width, 0.0)
+    return np.hypot(dx, dy)
+
+
+def sector_minima(points_xy, footprint, watch_range, sectors=16):
+    """Nearest obstacle distance to the footprint per direction sector around the truck.
+
+    Sectors are angles around the footprint centre in base_link; inf where nothing is within
+    watch_range.
+    """
+    pts = np.asarray(points_xy, dtype=float).reshape(-1, 2)
+    out = np.full(sectors, math.inf)
+    if not len(pts):
+        return out
+    d = footprint_distance(pts, footprint)
+    near = d < watch_range
+    cx = 0.5 * (footprint[0] + footprint[1])
+    angle = np.arctan2(pts[near, 1], pts[near, 0] - cx)
+    index = ((angle + math.pi) / (2 * math.pi) * sectors).astype(int) % sectors
+    np.minimum.at(out, index, d[near])
+    return out
+
+
+def in_fov(points_xy, lidar_xy_yaw, half_fov, max_range):
+    """Mask of base_link points inside a LiDAR's horizontal field of view (lidar x, y, yaw in base_link)."""
+    pts = np.asarray(points_xy, dtype=float).reshape(-1, 2)
+    lx, ly, lyaw = lidar_xy_yaw
+    dx, dy = pts[:, 0] - lx, pts[:, 1] - ly
+    bearing = np.arctan2(dy, dx) - lyaw
+    bearing = np.arctan2(np.sin(bearing), np.cos(bearing))
+    return (np.abs(bearing) < half_fov) & (np.hypot(dx, dy) < max_range)
+
+
+def transform_xy(points_xy, x, y, yaw):
+    """Apply the 2D pose (x, y, yaw) to points: frame A coordinates -> parent frame."""
+    pts = np.asarray(points_xy, dtype=float).reshape(-1, 2)
+    c, s = math.cos(yaw), math.sin(yaw)
+    return np.column_stack([x + c * pts[:, 0] - s * pts[:, 1], y + s * pts[:, 0] + c * pts[:, 1]])
+
+
+def relative_pose(a, b):
+    """Pose of b expressed in frame a (both (x, y, yaw) in the same parent frame)."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return (c * dx + s * dy, -s * dx + c * dy, math.atan2(math.sin(b[2] - a[2]), math.cos(b[2] - a[2])))
+
+
+def approaching_obstacle(prev_xy, prev_pose, cur_xy, cur_pose, dt, footprint, lidar_xy_yaw,
+                         half_fov, watch_range=1.0, min_closing_speed=0.4, max_time_to_contact=1.0,
+                         sectors=16, fov_margin=math.radians(8.0)):
+    """Something closing in on the truck faster than the truck's own motion explains.
+
+    prev_xy, cur_xy: obstacle points (base_link x, y) of two consecutive scans; prev_pose,
+    cur_pose: the truck's odometry pose (x, y, yaw) at each scan. The previous points are moved
+    into the current base_link frame, so a static obstacle keeps its distance whatever the truck
+    does; only points the LiDAR could also see in the previous scan are compared (an obstacle
+    coming into view at the edge of the field of view is not an approach).
+    Returns (detected, worst closing speed m/s, time to contact s, distance m).
+    """
+    if dt <= 1e-3:
+        return False, 0.0, math.inf, math.inf
+    # previous points -> current base_link
+    rel = relative_pose(cur_pose, prev_pose)
+    prev_now = transform_xy(prev_xy, *rel)
+    # current points that were inside the previous scan's field of view
+    prev_lidar = transform_xy([lidar_xy_yaw[:2]], *rel)[0]
+    prev_lidar_yaw = lidar_xy_yaw[2] + rel[2]
+    cur = np.asarray(cur_xy, dtype=float).reshape(-1, 2)
+    cur = cur[in_fov(cur, (prev_lidar[0], prev_lidar[1], prev_lidar_yaw), half_fov - fov_margin, 30.0)]
+    before = sector_minima(prev_now, footprint, watch_range + 0.5, sectors)
+    now = sector_minima(cur, footprint, watch_range, sectors)
+    best = (False, 0.0, math.inf, math.inf)
+    for b, n in zip(before, now):
+        if not (math.isfinite(b) and math.isfinite(n)):
+            continue
+        closing = (b - n) / dt
+        if closing <= 0.0:
+            continue
+        ttc = n / closing
+        hit = closing > min_closing_speed and ttc < max_time_to_contact
+        if hit and (not best[0] or ttc < best[2]) or not best[0] and closing > best[1]:
+            best = (hit, closing, ttc, n)
+    return best

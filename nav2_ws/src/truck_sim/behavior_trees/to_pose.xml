@@ -2,20 +2,27 @@
   <!-- Replan (from the truck's current pose) every 3 s, or at once when the goal changes or the
        path is blocked (IsPathValid). The periodic replan picks up obstacles the forward-only
        LiDAR sees on the way.
-       If following or planning fails, replan up to 3 more times. The costmaps are NOT cleared:
+       The global costmap is never cleared:
        the D1R only looks forward, so cleared obstacles beside and behind the truck would never
        be seen again.
        Normal planning is forward only (GridBased, Dubins). Reverse-capable planning
        (GridBasedReverse, Reeds-Shepp) is used only (1) when no forward path exists, or (2) as the
-       recovery after following failed, e.g. wedged beside an obstacle with "collision ahead".
+       fallback when backing up was not enough.
        Each path is followed by the matching controller ({controller}): FollowPath never reverses,
-       FollowPathReverse may. The recovery path is kept for 3 s (PathExpiringTimer), long enough to back out, then
-       forward planning resumes. Reeds-Shepp search on every plan added 5-10 cm reverse jogs at the
-       start of ordinary paths (not removed by reverse_penalty up to 30). -->
+       FollowPathReverse may.
+       Recovery (up to 5 times), e.g. after "collision ahead" when something appeared close in
+       front: wait 2 s (a passer-by may clear); back up 0.25 m (BackUp, checked against the local
+       costmap's memory of the free space behind; through the safety gate, which refuses it with
+       reverse:=false, then it just times out); clear the LOCAL costmap (3x3 m, collision checks
+       only: something that crossed in front leaves its whole track marked above the LiDAR's
+       height, where no ray clears it; cleared before backing up, the space behind becomes
+       unknown and BackUp refuses); replan forward first.
+       Reeds-Shepp search on every plan added 5-10 cm reverse jogs at the start of ordinary
+       paths (not removed by reverse_penalty up to 30), hence forward first. -->
   <BehaviorTree ID="MainTree">
     <Sequence>
     <SetBlackboard output_key="controller" value="FollowPath"/>
-    <RecoveryNode number_of_retries="3" name="NavigateRecovery">
+    <RecoveryNode number_of_retries="5" name="NavigateRecovery">
       <PipelineSequence name="PlanAndFollow">
         <RateController hz="2.0">
           <Fallback name="ReplanIfNeeded">
@@ -42,9 +49,22 @@
         </RateController>
         <FollowPath path="{path}" controller_id="{controller}" goal_checker_id="goal_checker"/>
       </PipelineSequence>
-      <Sequence name="BackOutOrReplan">
-        <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBasedReverse"/>
-        <SetBlackboard output_key="controller" value="FollowPathReverse"/>
+      <Sequence name="WaitBackUpReplan">
+        <Sleep msec="2000"/>
+        <ForceSuccess>
+          <BackUp backup_dist="0.25" backup_speed="0.1" time_allowance="6.0"/>
+        </ForceSuccess>
+        <ClearEntireCostmap name="ClearLocalCostmap" service_name="local_costmap/clear_entirely_local_costmap"/>
+        <Fallback>
+          <Sequence>
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+            <SetBlackboard output_key="controller" value="FollowPath"/>
+          </Sequence>
+          <Sequence>
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBasedReverse"/>
+            <SetBlackboard output_key="controller" value="FollowPathReverse"/>
+          </Sequence>
+        </Fallback>
       </Sequence>
     </RecoveryNode>
     </Sequence>
