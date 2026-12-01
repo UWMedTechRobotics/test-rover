@@ -53,7 +53,7 @@ def main():
         stamp = now.to_msg() if restamp else msg.header.stamp
         pub.publish(point_cloud2.create_cloud_xyz32(Header(stamp=stamp, frame_id=frame), xyz))
 
-    node.create_subscription(PointCloud2, p('input_topic', '/iv_points'), on_cloud,
+    node.create_subscription(PointCloud2, p('input_topic', '/seyond_lidar/pointcloud'), on_cloud,
                              qos_profile_sensor_data)
     try:
         rclpy.spin(node)

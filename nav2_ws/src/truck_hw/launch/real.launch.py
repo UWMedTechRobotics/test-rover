@@ -3,7 +3,7 @@
     ros2 launch truck_hw real.launch.py                 # backend from truck_hw.yaml
     ros2 launch truck_hw real.launch.py backend:=mock   # everything except moving the truck
 
-The LiDAR driver is started separately. Starts DISARMED.
+Starts the Seyond driver too (source its workspace first; start_lidar:=false without it). DISARMED.
 """
 import math
 import os
@@ -72,6 +72,9 @@ def launch_setup(context):
                           'i2c_bus': int(imu['i2c_bus']), 'i2c_addr': int(imu['i2c_addr']),
                           'operation_mode': int(imu['operation_mode']),
                           'data_query_frequency': int(imu['rate'])}]),
+        Node(package='seyond', executable='seyond_node', output='screen',
+             condition=IfCondition(LaunchConfiguration('start_lidar')),
+             parameters=[{'config_path': value('seyond_config')}]),
         Node(package='truck_hw', executable='lidar_adapter', output='screen',
              parameters=[{'input_topic': lidar['input_topic'], 'axes': lidar['axes'],
                           'restamp': bool(lidar['restamp'])}]),
@@ -130,6 +133,8 @@ def generate_launch_description():
         DeclareLaunchArgument('planning_area', default_value=os.path.join(sim, 'planning_area.yaml')),
         DeclareLaunchArgument('backend', default_value='', description='Override dac.backend, e.g. mock'),
         DeclareLaunchArgument('start_imu', default_value='true'),
+        DeclareLaunchArgument('start_lidar', default_value='true'),
+        DeclareLaunchArgument('seyond_config', default_value=os.path.join(hw, 'seyond.yaml')),
         DeclareLaunchArgument('max_speed', default_value='0.3', description='Gate speed cap, m/s'),
         # Reversing is blind (no LiDAR behind) and the remote's reverse behaviour is unmeasured.
         DeclareLaunchArgument('reverse', default_value='false'),

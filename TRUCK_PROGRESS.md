@@ -1,5 +1,41 @@
 # Truck simulation progress
 
+## 2026-11-25 (later): Orange Pi 5 Plus, Seyond driver, 256 x 192
+
+Full resolution is now 256 x 192: Seyond's SDK (inno-lidar-sdk, `kHBHTableSize`/`kHBVTableSize`) uses
+that grid for the Hummingbird D1 and clips to +/-70 x +/-50 deg. (255 below came from 140 / 0.55.) One
+8-click run: 8/8, mean / max position error 0.039 / 0.109 m, 10 Hz, 0 approach stops.
+Added `nav2_ws/setup_orangepi.sh` (only its "not on a Pi" refusal and its package names were checked; it
+has not been run on a Pi), `truck_hw/config/seyond.yaml` and the Seyond driver in `real.launch.py`.
+Read but not built or run: seyond_ros_driver v1.0.5. It lists D1 and Jazzy; the D1R is not named.
+
+## 2026-11-25: full-resolution LiDAR by default; real-truck package
+
+**LiDAR:** 255 x 192 (0.55 x 0.52 deg, 10 Hz: a retailer's D1R table, no manufacturer datasheet found)
+is now the default; `lidar_full_res:=false` gives 128 x 96. The odometry's `min_points` is 80 at
+full resolution and scaled with the rays, so it means the same visible area as before. 8-click test:
+
+| | 128 x 96 | 255 x 192 |
+|---|---|---|
+| Runs without interruption | 3: 8/8, 8/8, 7/8 | 4: 8/8 each |
+| Mean position error per run | 0.136, 0.038, 0.051 m | 0.022, 0.106, 0.033, 0.048 m |
+| Max position error per run | 0.296, 0.119, 0.120 m | 0.079, 0.222, 0.090, 0.180 m |
+| LiDAR odometry delay (mean) | 16-18 ms | 28-30 ms |
+| Sim speed / LiDAR rate | 0.83-0.88 / 10 Hz | 0.80-0.85 / 10 Hz |
+
+Too few runs, and random BNO055 errors per run, so no accuracy gain is claimed. One more run at each
+resolution is left out because the laptop slept mid-click (lo2; hi4: mean error 0.189, max 0.435 m).
+`hi1` used min_points 20. The failed low-resolution click, (1.22, -0.51), is the known goal beside cone_low.
+**The false approach stop is not fixed:** it recurred once at 128 x 96 (closing 0.47 m/s at 0.25 m, own
+speed 0.13 m/s), with the 2026-11-18 guards in place. None in the full-resolution runs.
+
+**Real truck:** new package `truck_hw` (DAC instead of the remote's pots): see
+`nav2_ws/README_real_truck.md`. Never run on real hardware. Tests there: 33 passed; truck_sim 59 passed.
+`navigation.launch.py` gained `gate_cmd_out`, `waypoints` gained `--real`.
+
+Unit tests need `source nav2_ws/truck_env.sh`: with only ROS sourced, the skipped small_gicp test makes
+the launch_testing pytest plugin skip the whole folder ("1 skipped").
+
 ## 2026-11-18 (evening): hand testing, stuck BackUp, 2D local costmap
 
 Hand test (user dragging the box in Gazebo) found two failures:

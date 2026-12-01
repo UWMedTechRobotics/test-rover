@@ -8,7 +8,7 @@ calibrated: false
 
 dac:
   backend: mcp4728          # mcp4728 (4 channels), mcp4725 (one chip per channel) or mock
-  i2c_bus: 1                # /dev/i2c-1; find it with `i2cdetect -l`
+  i2c_bus: 2                # Orange Pi 5 Plus pins 3/5 with overlay i2c2-m0; CHECK with `i2cdetect -l`
   addresses: {steering: 0x60, throttle: 0x60}  # mcp4728: same chip; mcp4725: 0x60 and 0x61
   channels: {steering: 0, throttle: 1}         # mcp4728 outputs A=0 B=1 C=2 D=3; unused for mcp4725
 
@@ -60,15 +60,15 @@ safety:
   heartbeat_line: 0
 
 lidar:                      # output of the Seyond driver -> /lidar/points_raw in lidar_link
-  input_topic: /iv_points   # CHECK with `ros2 topic list`
-  axes: 'x,y,z'             # driver axes that point Forward,Left,Up, e.g. 'z,-y,x'. CHECK in RViz
+  input_topic: /seyond_lidar/pointcloud   # config/seyond.yaml topic_prefix
+  axes: 'x,y,z'             # driver axes that point Forward,Left,Up (coordinate_mode 3). CHECK in RViz
   # true = stamp with arrival time. Use only if the driver's stamps are not the Orange Pi's clock.
   restamp: false
 
 imu:                        # ros-jazzy-bno055
   connection_type: uart     # uart avoids the BNO055's I2C clock stretching
-  uart_port: /dev/ttyS1     # CHECK
-  i2c_bus: 2                # only for connection_type i2c; a different bus from the DAC
+  uart_port: /dev/ttyS1     # CHECK: depends on the UART overlay you enable
+  i2c_bus: 8                # only for connection_type i2c; a different bus from the DAC. CHECK
   i2c_addr: 0x28
   # 0x08 = IMU mode: gyro + accelerometer, no magnetometer (motor and indoor steel disturb it).
   # Heading starts at 0, which is what the EKF uses (imu0_relative). 0x0C = NDOF with magnetometer.

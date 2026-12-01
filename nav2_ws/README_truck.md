@@ -38,7 +38,7 @@ source nav2_ws/truck_env.sh   # again, so the new package is found
 
 With `--symlink-install`, edits to configs, xacro, launch, RViz or Python files only need a
 restart. Unit tests (no simulation needed): `source nav2_ws/truck_env.sh`, then
-`cd nav2_ws/src/truck_sim && python3 -m pytest test`.
+`cd nav2_ws/src/truck_sim && python3 -m pytest test`. Real truck: [README_real_truck.md](README_real_truck.md).
 
 ### Install small_gicp (required: the default localization uses it)
 

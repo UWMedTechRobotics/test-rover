@@ -1,0 +1,39 @@
+# Seyond driver (github.com/Seyond-Inc/seyond_ros_driver) for the D1R on the truck.
+# Publishes /seyond_lidar/pointcloud; lidar_adapter turns it into /lidar/points_raw.
+common:
+  log_level: info
+  fusion_enable: false
+  fusion_topic: /seyond_lidar/fusion
+  fusion_time_window: 50
+  fusion_buffer_size: 10
+lidars:
+  - lidar:
+      replay_rosbag: false
+      packet_mode: false
+      aggregate_num: 20
+      frame_id: lidar_link
+      topic_prefix: /seyond_lidar
+      lidar_ip: 172.168.1.10     # driver default; set it to the real LiDAR's address
+      port: 8010
+      udp_port: 8010
+      reflectance_mode: true
+      multiple_return: 1
+      enable_falcon_ring: false
+      enable_imu_msg: false
+      continue_live: true        # reconnect after a fatal error (the gate disarms meanwhile)
+      inno_pc_file: ''
+      pcap_file: ''
+      hv_table_file: ''
+      packet_rate: 10000
+      file_rewind: 0
+      max_range: 30.0
+      min_range: 0.1             # the command-line default is 0.4 m: too far for this truck
+      coordinate_mode: 3         # x forward, y left, z up
+      transform_enable: false
+      x: 0.0
+      y: 0.0
+      z: 0.0
+      pitch: 0.0
+      yaw: 0.0
+      roll: 0.0
+      transform_matrix: ''
