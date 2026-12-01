@@ -55,11 +55,12 @@ def send(node, points, timeout=30.0):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('points', help='JSON [[x, y, yaw_radians], ...] in map')
+    parser.add_argument('--real', action='store_true', help='real truck: no simulator clock')
     args, ros_args = parser.parse_known_args()
     points = parse_points(args.points)
     rclpy.init(args=ros_args)
     node = rclpy.create_node('truck_waypoint_client', parameter_overrides=[
-        rclpy.parameter.Parameter('use_sim_time', value=True)])
+        rclpy.parameter.Parameter('use_sim_time', value=not args.real)])
     _, handle = send(node, points)
     result = handle.get_result_async()
     try:

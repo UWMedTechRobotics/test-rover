@@ -82,6 +82,7 @@ def launch_setup(context):
                             'initially_armed': value('initially_armed').lower() == 'true',
                             **({} if reverse else {'max_reverse_speed': 0.0}),
                             'odom_topic': odom_topic,
+                            'cmd_out': value('gate_cmd_out'),
                             # No LiDAR odometry in the ground-truth baseline.
                             'lidar_tracking_topic': '/lidar_odom/tracking' if localization == 'sensors' else '',
                             'footprint': [x_min - pad, x_max + pad, half_width + pad],
@@ -140,5 +141,7 @@ def generate_launch_description():
         DeclareLaunchArgument('localization', default_value='sensors',
                               description='sensors (LiDAR + BNO055) or ground_truth (CHEAT baseline)'),
         DeclareLaunchArgument('initially_armed', default_value='false'),
+        DeclareLaunchArgument('gate_cmd_out', default_value='/cmd_vel',
+                              description='Gate output; /gate/cmd_vel to test truck_hw in the loop'),
         OpaqueFunction(function=launch_setup),
     ])

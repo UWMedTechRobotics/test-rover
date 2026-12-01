@@ -1,0 +1,76 @@
+# Real truck: DAC -> remote's potentiometer inputs -> radio -> truck.
+#
+# POSITIONS are DAC output as a fraction of the DAC supply, 0.0 to 1.0. Power the DAC from the
+# remote's own potentiometer supply rail, so position = where the pot wiper would be.
+# Every value marked MEASURE is a placeholder. Measure it on the real remote with `dac_tool`
+# (wheels off the ground), then set calibrated: true. The driver refuses a real DAC until then.
+calibrated: false
+
+dac:
+  backend: mcp4728          # mcp4728 (4 channels), mcp4725 (one chip per channel) or mock
+  i2c_bus: 1                # /dev/i2c-1; find it with `i2cdetect -l`
+  addresses: {steering: 0x60, throttle: 0x60}  # mcp4728: same chip; mcp4725: 0x60 and 0x61
+  channels: {steering: 0, throttle: 1}         # mcp4728 outputs A=0 B=1 C=2 D=3; unused for mcp4725
+
+steering:
+  # [wheel angle in degrees (+ = left), position], measured at several points; linear in between.
+  table:                    # MEASURE
+    - [-30.0, 0.20]
+    - [0.0, 0.50]
+    - [30.0, 0.80]
+  limits: [0.15, 0.85]      # MEASURE: never output beyond the real potentiometer's end stops
+  max_rate: 3.0             # position per second
+
+throttle:
+  neutral: 0.50             # MEASURE: wheels stopped
+  forward_start: 0.55       # MEASURE: position where the wheels just start turning forward
+  forward_full: 0.80        # MEASURE: the real trigger's forward end stop
+  reverse_start: 0.45       # MEASURE
+  reverse_full: 0.20        # MEASURE
+  limits: [0.20, 0.80]      # MEASURE
+  # brake_first: after driving forward this ESC brakes first; reverse needs a tap, neutral, reverse.
+  # direct: reverse works after a moment at neutral. MEASURE (try it with dac_tool).
+  reverse_mode: direct
+  neutral_dwell: 0.3        # s at neutral when changing direction
+  brake_tap: 0.2            # s, brake_first only
+
+speed_control:
+  # throttle = feedforward * speed + PI(speed error), as a fraction of start..full, then capped.
+  # The measured speed is the LiDAR/IMU EKF, about 10 Hz and delayed: keep the gains low.
+  # Chosen from a sweep over 72 simulated motors (gain, dead zone, lag, delay), not on the truck.
+  feedforward: 0.10         # MEASURE: throttle fraction per m/s; kept below the true value (no lurch)
+  kp: 0.06
+  ki: 0.15
+  integral_limit: 0.20
+  max_forward: 0.30         # never above this fraction of the forward throttle range
+  max_reverse: 0.25
+  rise_rate: 0.6            # fraction per s (falling is immediate)
+  overspeed: 0.50           # m/s measured (EKF) -> neutral, latched. Keep below 0.6: the LiDAR odometry
+                            # caps its step at 0.6 m/s, so a faster truck still reads 0.6.
+  stall_time: 2.0           # s pushing as hard as it can without moving -> neutral, latched (motor heat)
+  stall_speed: 0.03
+
+safety:
+  rate: 50.0                # Hz DAC refresh
+  command_timeout: 0.3      # s without a command -> neutral
+  odom_timeout: 0.5         # s without measured speed -> neutral
+  gate_timeout: 0.5         # s without /nav/safety_status -> neutral (an armed gate is required)
+  # GPIO toggled every loop while healthy, for an external watchdog relay (see README_real_truck.md).
+  heartbeat_chip: ''        # e.g. /dev/gpiochip1; empty = no heartbeat
+  heartbeat_line: 0
+
+lidar:                      # output of the Seyond driver -> /lidar/points_raw in lidar_link
+  input_topic: /iv_points   # CHECK with `ros2 topic list`
+  axes: 'x,y,z'             # driver axes that point Forward,Left,Up, e.g. 'z,-y,x'. CHECK in RViz
+  # true = stamp with arrival time. Use only if the driver's stamps are not the Orange Pi's clock.
+  restamp: false
+
+imu:                        # ros-jazzy-bno055
+  connection_type: uart     # uart avoids the BNO055's I2C clock stretching
+  uart_port: /dev/ttyS1     # CHECK
+  i2c_bus: 2                # only for connection_type i2c; a different bus from the DAC
+  i2c_addr: 0x28
+  # 0x08 = IMU mode: gyro + accelerometer, no magnetometer (motor and indoor steel disturb it).
+  # Heading starts at 0, which is what the EKF uses (imu0_relative). 0x0C = NDOF with magnetometer.
+  operation_mode: 0x08
+  rate: 50
