@@ -133,7 +133,7 @@ def generate_launch_description():
         DeclareLaunchArgument('obstacles', default_value='true'),
         DeclareLaunchArgument('gui', default_value='false'),
         DeclareLaunchArgument('rviz', default_value='false'),
-        DeclareLaunchArgument('lidar_full_res', default_value='false'),
+        DeclareLaunchArgument('lidar_full_res', default_value='true'),
         DeclareLaunchArgument('payload_mass', default_value=''),
         DeclareLaunchArgument('lidar_pitch_deg', default_value=''),
         DeclareLaunchArgument('lidar_imu', default_value=''),

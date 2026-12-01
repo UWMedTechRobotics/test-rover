@@ -80,7 +80,7 @@ class LidarOdometry(Node):
         self.base_T_lidar = homogeneous(rotation_from_rpy(*p('mount_rpy', [0.0, 0.0, 0.0])),
                                         np.array(p('mount_xyz', [0.16, 0.0, 0.1235]), dtype=float))
         self.min_height = float(p('min_height', 0.04))
-        self.min_points = int(p('min_points', 20))
+        self.min_points = int(p('min_points', 80))
         self.pose_cov = [float(v) for v in p('pose_covariance_xy_yaw', [1e-4, 1e-4, 4e-4])]
         self.odom_frame, self.base_frame = p('odom_frame', 'odom'), p('base_frame', 'base_link')
         self.pub = self.create_publisher(Odometry, p('output_topic', '/lidar_odom'), 10)

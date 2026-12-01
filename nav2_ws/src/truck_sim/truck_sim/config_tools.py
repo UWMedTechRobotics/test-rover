@@ -29,6 +29,13 @@ def load_config(path, *, full_res=False, payload_mass=None, lidar_pitch_deg=None
     return cfg
 
 
+def scaled_min_points(full_res_min, cfg):
+    """Point-count threshold given for samples_full_res, scaled to the rays actually used."""
+    rays = cfg['lidar']['samples'][0] * cfg['lidar']['samples'][1]
+    full = cfg['lidar']['samples_full_res'][0] * cfg['lidar']['samples_full_res'][1]
+    return max(1, round(full_res_min * rays / full))
+
+
 def _bridge(ros, gz, ros_type, gz_type):
     return {'ros_topic_name': ros, 'gz_topic_name': gz, 'ros_type_name': ros_type,
             'gz_type_name': gz_type, 'direction': 'GZ_TO_ROS', 'qos_profile': 'SENSOR_DATA'}

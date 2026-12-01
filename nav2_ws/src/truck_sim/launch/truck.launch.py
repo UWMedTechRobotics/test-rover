@@ -19,7 +19,8 @@ import xacro
 import yaml
 
 from truck_sim.config_tools import (BNO055_SIM_IMU, BNO055_SIM_MAG, LOCALIZATION_MODES,
-                                    bridge_entries, load_config, self_filter_box, world_sdf)
+                                    bridge_entries, load_config, scaled_min_points, self_filter_box,
+                                    world_sdf)
 
 BNO055_PARAMS = ('gyro_bias_initial_stddev', 'gyro_bias_drift_stddev', 'gyro_bias_correlation_time',
                  'heading_offset_deg', 'heading_drift_stddev_deg', 'heading_correlation_time',
@@ -125,13 +126,18 @@ def launch_setup(context):
         actions.append(Node(package='truck_sim', executable='ground_truth_localization',
                             output='screen', parameters=[{'use_sim_time': True}]))
     else:
+        odom_yaml = os.path.join(share, 'config', 'lidar_odometry.yaml')
+        with open(odom_yaml) as stream:
+            full_res_min = yaml.safe_load(stream)['lidar_odometry']['ros__parameters']['min_points']
+        min_points = scaled_min_points(full_res_min, cfg)
         actions += [
             Node(package='tf2_ros', executable='static_transform_publisher', output='log',
                  arguments=['--frame-id', 'map', '--child-frame-id', 'odom'],
                  parameters=[{'use_sim_time': True}]),
             Node(package='truck_sim', executable='lidar_odometry', output='screen',
-                 parameters=[os.path.join(share, 'config', 'lidar_odometry.yaml'), {
+                 parameters=[odom_yaml, {
                      'use_sim_time': True,
+                     'min_points': min_points,
                      'mount_xyz': [float(mount['x']), float(mount['y']), float(mount['z'])],
                      'mount_rpy': mount_rpy}]),
             Node(package='robot_localization', executable='ekf_node', name='ekf_filter_node',
@@ -156,8 +162,9 @@ def generate_launch_description():
         DeclareLaunchArgument('gui', default_value='false',
                               description='Start Gazebo with its window in this process (normally use truck_gui.sh instead)'),
         DeclareLaunchArgument('rviz', default_value='false', description='Open RViz'),
-        DeclareLaunchArgument('lidar_full_res', default_value='false',
-                              description='Use lidar.samples_full_res (255x192) instead of lidar.samples'),
+        DeclareLaunchArgument('lidar_full_res', default_value='true',
+                              description='Real D1R resolution, lidar.samples_full_res (256x192); '
+                                          'false = the lighter lidar.samples'),
         DeclareLaunchArgument('payload_mass', default_value='',
                               description='Override payload.total_mass in kg (includes the LiDAR)'),
         DeclareLaunchArgument('lidar_pitch_deg', default_value='',

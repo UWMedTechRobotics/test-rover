@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from truck_sim.config_tools import (bridge_entries, keep_mask, lidar_mount, load_config, obstacle_sdf,
-                                    rotation_from_rpy, self_filter_box)
+                                    rotation_from_rpy, scaled_min_points, self_filter_box)
 
 CONFIG = os.path.join(os.path.dirname(__file__), '..', 'config', 'truck.yaml')
 
@@ -23,10 +23,24 @@ def test_defaults_match_the_spec(cfg):
 
 def test_overrides(cfg):
     full = load_config(CONFIG, full_res=True, payload_mass=0.8, lidar_pitch_deg=10)
-    assert full['lidar']['samples'] == [255, 192]
+    assert full['lidar']['samples'] == [256, 192]
     assert full['payload']['total_mass'] == 0.8
     assert full['lidar']['mount']['pitch_deg'] == 10
     assert cfg['lidar']['samples'] == [128, 96]  # the file itself is untouched
+
+
+def test_full_res_matches_the_d1r_spec(cfg):
+    lidar = cfg['lidar']
+    for samples, fov, spacing in zip(lidar['samples_full_res'],
+                                     (lidar['horizontal_fov_deg'], lidar['vertical_fov_deg']),
+                                     (0.55, 0.52)):
+        assert (fov[1] - fov[0]) / (samples - 1) == pytest.approx(spacing, abs=0.005)
+    assert lidar['update_rate'] == 10.0
+
+
+def test_min_points_scale_with_the_rays(cfg):
+    assert scaled_min_points(80, cfg) == 20  # 128x96 has a quarter of the rays
+    assert scaled_min_points(80, load_config(CONFIG, full_res=True)) == 80
 
 
 def test_imu_bridge_topics_follow_the_config(cfg):

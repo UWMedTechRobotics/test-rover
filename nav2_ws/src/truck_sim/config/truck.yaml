@@ -61,8 +61,9 @@ lidar:                       # Seyond Hummingbird D1R, solid-state, forward faci
   update_rate: 10.0
   horizontal_fov_deg: [-70.0, 70.0]
   vertical_fov_deg: [-50.0, 50.0]
-  samples: [128, 96]           # default, downsampled for the laptop (horizontal, vertical)
-  samples_full_res: [255, 192] # real 0.55 deg x 0.52 deg resolution; launch with lidar_full_res:=true
+  samples: [128, 96]           # lighter option, lidar_full_res:=false (horizontal, vertical)
+  samples_full_res: [256, 192] # default: the D1's grid in Seyond's SDK (kHBHTableSize x kHBVTableSize),
+                               # 0.55 deg x 0.52 deg over 140 x 100 deg
   range: [0.1, 30.0]           # min, max in metres
   range_resolution: 0.01
   noise_stddev: 0.01           # metres, gaussian range noise

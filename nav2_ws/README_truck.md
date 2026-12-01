@@ -37,7 +37,8 @@ source nav2_ws/truck_env.sh   # again, so the new package is found
 ```
 
 With `--symlink-install`, edits to configs, xacro, launch, RViz or Python files only need a
-restart. Unit tests (no simulation needed): `cd nav2_ws/src/truck_sim && python3 -m pytest test`.
+restart. Unit tests (no simulation needed): `source nav2_ws/truck_env.sh`, then
+`cd nav2_ws/src/truck_sim && python3 -m pytest test`.
 
 ### Install small_gicp (required: the default localization uses it)
 
@@ -84,7 +85,7 @@ radius, so a turn rate above speed / 0.38 makes no difference.
 |---|---|
 | `reverse:=false` | (`truck_nav_run.sh` only) Never reverse: the planner, both controllers and the gate refuse it. Default `true`: forward driving is planned first; reversing (up to 0.15 m/s, blind, see Known limits) is used only when no forward path exists or the truck is stuck |
 | `localization:=ground_truth` | **Cheating baseline**: drive on the simulator's true pose instead of LiDAR odometry + BNO055 (default `sensors`). Comparison only; `check_no_cheat` fails in this mode |
-| `lidar_full_res:=true` | 255 x 192 samples (real D1R resolution) instead of 128 x 96 |
+| `lidar_full_res:=false` | 128 x 96 LiDAR samples, a quarter of the rays. Default `true`: 256 x 192, the real D1R resolution (0.55 x 0.52 deg, 10 Hz) |
 | `payload_mass:=0.8` | Total payload in kg, **including** the 0.22 kg LiDAR |
 | `lidar_pitch_deg:=10` | Tilt the LiDAR down 10 degrees (negative = up) |
 | `lidar_imu:=false` | Disable the D1R's built-in IMU (`/lidar/imu`) |
