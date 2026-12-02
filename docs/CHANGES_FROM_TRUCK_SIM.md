@@ -36,6 +36,7 @@ gate and speed-control **logic** are unchanged.
 | Approaching-obstacle check | timing leaked own motion: phantom 1.27 m/s, stopped mid-run | 0.9 m/s over 3 scans |
 | Obstacles never forgotten | people walking past left permanent trails | spatio-temporal voxel layer (decay) |
 | Truck did not pull away | 16-18 % throttle below static friction, 6 s stuck, recovery | breakaway effort (~18 %) |
+| Lone LiDAR points above the floor | ~10 stray points/scan, some in the path: false "collision ahead" | `ground_filter` drops points without neighbours (`remove_isolated`, min 3 points in a 15 cm block) |
 
 ## 4. Real-truck values (`truck_real.yaml`, `truck_hw_pi.yaml`)
 
@@ -52,6 +53,7 @@ gate and speed-control **logic** are unchanged.
 | Integral gain | 0.15 | 0.05 | overshoot at start |
 | Gate stop reserve | 0.12 m | 0.40 m | truck only coasts |
 | Obstacle memory | forever | 0.5 s (see IMPROVEMENTS.md) | user choice |
+| Goal heading tolerance | 0.8 rad | 3.14 rad (any arrival heading) | the truck cannot turn in place |
 
 ## 5. Added
 

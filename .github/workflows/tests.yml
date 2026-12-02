@@ -1,0 +1,29 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  tests:
+    # Same Ubuntu and Python as the Orange Pi (22.04, 3.10). The unit tests are plain Python:
+    # no ROS, no hardware, no Gazebo.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install test dependencies
+        run: pip install numpy pyyaml pytest small_gicp
+      - name: truck_hw (real-truck hardware layer)
+        working-directory: nav2_ws/src/truck_hw
+        env:
+          PYTHONPATH: ${{ github.workspace }}/nav2_ws/src/truck_hw:${{ github.workspace }}/nav2_ws/src/truck_sim
+        run: python -m pytest -q test
+      - name: truck_sim (navigation core, simulation tools)
+        working-directory: nav2_ws/src/truck_sim
+        env:
+          PYTHONPATH: ${{ github.workspace }}/nav2_ws/src/truck_sim
+        run: python -m pytest -q test
