@@ -72,7 +72,25 @@ identical, but geometry, motor model, LiDAR model and the configuration itself d
 - [ ] Controller could run at 20 Hz (10 Hz now) for higher speeds.
 - [ ] `pot_driver` and `truck_viz` use ~30 % of a core each (Python); fine today (Pi 83 % idle).
 
-## 7. Process
+## 7. Tests
+
+The unit tests (truck_hw 52, truck_sim 60, run in CI on every PR) check the logic well, but every
+bug that mattered on the real truck slipped past them: no test starts a ROS node or the launch
+file, and all test data is synthetic, built on the simulator's assumptions.
+
+- [ ] **Launch smoke test**: start `real.launch.py backend:=mock` with fake LiDAR and IMU
+  publishers; check every node stays up, topics flow at the expected rates and no NaN appears.
+  Would have caught the EKF NaN, the IMU node's duplicate parameter, the Humble plugin names and
+  the footprint that never reached the costmaps.
+- [ ] **Replay recorded real data** (`ros2 bag record` of a few drives) through odometry, ground
+  filter, costmaps and gate, with expected results. Would have caught the odometry degeneracy
+  and the floor-pitch bug without the truck.
+- [ ] **End-to-end test**: goal past a box in a small fake world; check the commands steer around
+  it and stop at the goal, and that DAC positions stay within limits.
+- [ ] Fewer "the setting landed in the right dict" tests, more behaviour tests.
+- [ ] Turn on `enforce_admins` for `main` once the team is active (owners can bypass today).
+
+## 8. Process
 
 - Run on the target hardware early; treat working hardware code (`truck_scripts/`) as the spec.
 - Mark simulation-derived numbers as provisional in the configs.
