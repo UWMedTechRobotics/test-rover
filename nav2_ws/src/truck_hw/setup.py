@@ -12,6 +12,7 @@ setup(
         (f'share/{NAME}', ['package.xml']),
         (f'share/{NAME}/config', glob('config/*')),
         (f'share/{NAME}/launch', glob('launch/*.launch.py')),
+        (f'share/{NAME}/web', glob('web/*')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -25,5 +26,8 @@ setup(
         'dac_tool = truck_hw.dac_tool:main',
         'lidar_adapter = truck_hw.lidar_adapter:main',
         'remote_sim = truck_hw.remote_sim:main',
+        'bno055_i2c = truck_hw.bno055_i2c:main',
+        'ground_filter = truck_hw.ground_filter:main',
+        'truck_viz = truck_hw.truck_viz:main',
     ]},
 )

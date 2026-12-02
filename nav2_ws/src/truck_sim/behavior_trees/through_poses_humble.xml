@@ -1,0 +1,20 @@
+<root main_tree_to_execute="MainTree">
+  <!-- ROS 2 Humble (BehaviorTree.CPP v3) copy of through_poses.xml, used by truck_hw real.launch.py on Humble.
+       Differences: no v4 format attribute on root; v3 has no Sleep node, so Nav2's Wait behaviour is used. -->
+  <!-- Plan at 1 Hz and follow. If planning or following fails (e.g. RPP "collision ahead"),
+       clear both costmaps and try again from where the truck is, up to 4 times in total. -->
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode number_of_retries="3" name="NavigateRecovery">
+      <PipelineSequence name="PlanAndFollow">
+        <RateController hz="1.0">
+          <ComputePathThroughPoses goals="{goals}" path="{path}" planner_id="GridBased"/>
+        </RateController>
+        <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="goal_checker"/>
+      </PipelineSequence>
+      <Sequence name="ClearCostmaps">
+        <ClearEntireCostmap name="ClearLocal" service_name="local_costmap/clear_entirely_local_costmap"/>
+        <ClearEntireCostmap name="ClearGlobal" service_name="global_costmap/clear_entirely_global_costmap"/>
+      </Sequence>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

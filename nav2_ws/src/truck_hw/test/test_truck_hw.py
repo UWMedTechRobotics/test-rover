@@ -215,3 +215,312 @@ def test_without_sim_time_reaches_nested_costmaps():
     before = copy.deepcopy(data)
     out = without_sim_time(data)
     assert 'True' not in str(out) and out['a']['ros__parameters']['x'] == 1 and data == before
+
+
+# --- ROS 2 Humble adaptation (Orange Pi) -------------------------------------------------------
+
+def test_for_humble_renames_plugins_and_adds_wait():
+    import os
+    import yaml
+    from truck_hw.config import for_humble
+    here = os.path.dirname(__file__)
+    with open(os.path.join(here, '..', '..', 'truck_sim', 'config', 'nav2.yaml')) as f:
+        jazzy = yaml.safe_load(f)
+    humble = for_humble(jazzy)
+    planner = humble['planner_server']['ros__parameters']
+    assert planner['GridBased']['plugin'] == 'nav2_smac_planner/SmacPlannerHybrid'
+    assert planner['GridBasedReverse']['plugin'] == 'nav2_smac_planner/SmacPlannerHybrid'
+    beh = humble['behavior_server']['ros__parameters']
+    assert beh['behavior_plugins'] == ['backup', 'wait']
+    assert beh['backup']['plugin'] == 'nav2_behaviors/BackUp'
+    assert beh['wait']['plugin'] == 'nav2_behaviors/Wait'
+    assert beh['global_frame'] == 'odom'
+    ctrl = humble['controller_server']['ros__parameters']
+    assert ctrl['progress_checker_plugin'] == 'progress_checker'
+    # unchanged names and the input tree
+    assert ctrl['FollowPath']['plugin'] == \
+        'nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController'
+    assert jazzy['planner_server']['ros__parameters']['GridBased']['plugin'] == \
+        'nav2_smac_planner::SmacPlannerHybrid'
+
+
+def test_humble_trees_use_wait_not_sleep():
+    import os
+    trees = os.path.join(os.path.dirname(__file__), '..', '..', 'truck_sim', 'behavior_trees')
+    for name in ('to_pose_humble.xml', 'through_poses_humble.xml'):
+        text = open(os.path.join(trees, name)).read()
+        assert 'BTCPP_format' not in text and '<Sleep' not in text
+
+
+def test_bno055_heading_to_yaw():
+    import math
+    from truck_hw.bno055_i2c import heading_to_yaw, yaw_quaternion
+    assert heading_to_yaw(0.0) == 0.0
+    assert math.isclose(heading_to_yaw(90.0), -math.pi / 2)        # turned right = negative yaw
+    assert math.isclose(heading_to_yaw(270.0), math.pi / 2)        # turned left
+    assert math.isclose(heading_to_yaw(359.0), math.radians(1.0))
+    x, y, z, w = yaw_quaternion(math.pi / 2)
+    assert (x, y) == (0.0, 0.0) and math.isclose(z, w)
+
+
+def test_ekf_for_humble_expands_diagonal_covariance():
+    import os
+    import yaml
+    from truck_hw.config import ekf_for_humble
+    here = os.path.dirname(__file__)
+    with open(os.path.join(here, '..', '..', 'truck_sim', 'config', 'ekf.yaml')) as f:
+        jazzy = yaml.safe_load(f)
+    diag = jazzy['ekf_filter_node']['ros__parameters']['process_noise_covariance']
+    full = ekf_for_humble(jazzy)['ekf_filter_node']['ros__parameters']['process_noise_covariance']
+    assert len(diag) == 15 and len(full) == 225
+    assert [full[i * 15 + i] for i in range(15)] == [float(v) for v in diag]
+    assert sum(full) == sum(diag)   # zeros off the diagonal
+
+
+def test_real_footprint_reaches_both_costmaps():
+    import os
+    import yaml
+    from truck_hw.config import with_footprint
+    from truck_sim.config_tools import load_config
+    from truck_sim.geometry import footprint_polygon, truck_outline
+    here = os.path.dirname(__file__)
+    cfg = load_config(os.path.join(here, '..', 'config', 'truck_real.yaml'), full_res=True)
+    x_min, x_max, hw = truck_outline(cfg)
+    # measured 2026-12-01: 0.075 behind / 0.25 ahead of the rear axle, 0.145 wide
+    assert (round(x_min, 3), round(x_max, 3), round(hw, 4)) == (-0.075, 0.25, 0.0725)
+    with open(os.path.join(here, '..', '..', 'truck_sim', 'config', 'nav2.yaml')) as f:
+        nav2 = with_footprint(yaml.safe_load(f), footprint_polygon(cfg))
+    for name in ('local_costmap', 'global_costmap'):
+        fp = yaml.safe_load(nav2[name][name]['ros__parameters']['footprint'])
+        expected = [[-0.075, -0.0725], [0.25, -0.0725], [0.25, 0.0725], [-0.075, 0.0725]]
+        assert all(abs(a - b) < 0.001 for p, q in zip(fp, expected) for a, b in zip(p, q))
+
+
+def test_min_obstacle_height_only_changes_marking_sources():
+    import os
+    import yaml
+    from truck_hw.config import with_min_obstacle_height
+    here = os.path.dirname(__file__)
+    with open(os.path.join(here, '..', '..', 'truck_sim', 'config', 'nav2.yaml')) as f:
+        nav2 = with_min_obstacle_height(yaml.safe_load(f), 0.07)
+    for name in ('local_costmap', 'global_costmap'):
+        layer = nav2[name][name]['ros__parameters']['obstacle_layer']
+        assert layer['lidar_mark']['min_obstacle_height'] == 0.07
+        assert layer['lidar_clear']['min_obstacle_height'] == -0.1   # clearing rays still reach the floor
+
+
+def test_mcp4728_internal_reference_bits():
+    from truck_hw.dac import mcp4728_multi_write, mcp4728_save
+    # default (VDD, gain 1): config bits clear, as before
+    assert mcp4728_multi_write({1: 1580 / 4095}) == [0x42, 0x06, 0x2C]
+    # internal 4.096 V: VREF (0x80) and GAIN (0x10) set, same bytes car_control.py sends
+    assert mcp4728_multi_write({1: 1580 / 4095}, internal=True) == [0x42, 0x96, 0x2C]
+    assert mcp4728_save(0, 1660 / 4095, internal=True) == [0x58, 0x96, 0x7C]
+
+
+def test_pi_config_starts_at_the_saved_neutral():
+    """dac_tool / pot_driver start at steering centre + throttle neutral: with the Pi config these
+    must be exactly the codes car_control.py writes (and saved in the EEPROM): 1660 and 1580."""
+    import os
+    import yaml
+    from truck_hw.dac import code12
+    here = os.path.dirname(__file__)
+    with open(os.path.join(here, '..', 'config', 'truck_hw_pi.yaml')) as f:
+        cfg = yaml.safe_load(f)
+    assert cfg['dac']['reference'] == 'internal'
+    centre = next(p for a, p in cfg['steering']['table'] if a == 0.0)
+    assert code12(centre) == round(1.66 / 4.096 * 4095) == 1660
+    assert code12(cfg['throttle']['neutral']) == round(1.58 / 4.096 * 4095) == 1580
+    lo, hi = cfg['throttle']['limits']
+    assert code12(lo) == round(0.58 / 4.096 * 4095) and code12(hi) == round(2.93 / 4.096 * 4095)
+
+
+def test_turning_radius_reaches_planners_and_gate():
+    import os
+    import yaml
+    from truck_hw.config import turning_radius, with_turning_radius
+    from truck_sim.config_tools import load_config
+    here = os.path.dirname(__file__)
+    cfg = load_config(os.path.join(here, '..', 'config', 'truck_real.yaml'), full_res=True)
+    r = turning_radius(cfg['wheels']['wheelbase'], cfg['steering']['max_angle_deg'])
+    assert r == pytest.approx(1.05 * 0.20 / 0.3640, abs=0.002)        # 20 deg lock -> ~0.58 m
+    with open(os.path.join(here, '..', '..', 'truck_sim', 'config', 'nav2.yaml')) as f:
+        nav2 = with_turning_radius(yaml.safe_load(f), r)
+    planner = nav2['planner_server']['ros__parameters']
+    assert {planner[n]['minimum_turning_radius'] for n in planner['planner_plugins']} == {round(r, 3)}
+    assert nav2['truck_cmd_gate']['ros__parameters']['min_turning_radius'] == round(r, 3)
+
+
+def test_real_gate_overrides():
+    import os
+    import yaml
+    from truck_hw.config import with_gate, with_min_obstacle_height
+    from truck_sim.config_tools import load_config
+    here = os.path.dirname(__file__)
+    cfg = load_config(os.path.join(here, '..', 'config', 'truck_real.yaml'), full_res=True)
+    with open(os.path.join(here, '..', '..', 'truck_sim', 'config', 'nav2.yaml')) as f:
+        nav2 = yaml.safe_load(f)
+    with_min_obstacle_height(nav2, cfg['costmap']['min_obstacle_height'])
+    with_gate(nav2, cfg['gate'])
+    gate = nav2['truck_cmd_gate']['ros__parameters']
+    assert gate['obstacle_min_height'] == 0.07 and gate['stop_reserve'] == 0.40
+    with pytest.raises(KeyError):
+        with_gate(nav2, {'no_such_param': 1})
+
+
+def test_real_inflation_and_approach_overrides():
+    import os
+    import yaml
+    from truck_hw.config import with_gate, with_inflation_radius
+    from truck_sim.config_tools import load_config
+    from truck_sim.geometry import truck_outline
+    here = os.path.dirname(__file__)
+    cfg = load_config(os.path.join(here, '..', 'config', 'truck_real.yaml'), full_res=True)
+    x_min, x_max, hw = truck_outline(cfg)
+    circumscribed = max((x_max ** 2 + hw ** 2) ** 0.5, (x_min ** 2 + hw ** 2) ** 0.5)
+    assert cfg['costmap']['inflation_radius'] >= circumscribed + 0.03   # keep a margin
+    with open(os.path.join(here, '..', '..', 'truck_sim', 'config', 'nav2.yaml')) as f:
+        nav2 = yaml.safe_load(f)
+    with_inflation_radius(nav2, cfg['costmap']['inflation_radius'])
+    with_gate(nav2, cfg['gate'])
+    for name in ('local_costmap', 'global_costmap'):
+        assert nav2[name][name]['ros__parameters']['inflation_layer']['inflation_radius'] == 0.32
+    assert nav2['truck_cmd_gate']['ros__parameters']['approach_min_closing_speed'] == 0.9
+
+
+def _real_mount():
+    import os
+    from truck_sim.config_tools import load_config, lidar_mount
+    cfg = load_config(os.path.join(os.path.dirname(__file__), '..', 'config', 'truck_real.yaml'),
+                      full_res=True)
+    m = cfg['lidar']['mount']
+    rpy = [math.radians(m[k]) for k in ('roll_deg', 'pitch_deg', 'yaw_deg')]
+    return cfg, [float(m[k]) for k in 'xyz'], rpy, lidar_mount(cfg)
+
+
+def test_ground_filter_calibrated_plane_matches_mount_transform():
+    import numpy as np
+    from truck_hw.ground_filter import calibrated_plane, height_above
+    cfg, xyz, rpy, (t, R) = _real_mount()
+    plane = calibrated_plane(xyz, rpy)
+    # floor points (base z = 0) and points 0.2 m up, expressed in the LiDAR frame
+    base = np.array([[x, y, z] for x in (0.5, 1.5, 3.0) for y in (-1.0, 0.0, 1.0) for z in (0.0, 0.2)])
+    lidar = (base - t) @ R            # inverse of p_base = R p_lidar + t
+    h = height_above(lidar, plane)
+    assert np.allclose(h, base[:, 2], atol=1e-6)
+
+
+def test_ground_filter_follows_a_pitched_floor():
+    """Chassis pitched 2 deg nose-down while braking: floor must not become obstacles."""
+    import numpy as np
+    from truck_hw.ground_filter import calibrated_plane, fit_floor, obstacles, plausible
+    cfg, xyz, rpy, _ = _real_mount()
+    guess = calibrated_plane(xyz, rpy)
+    pitched = calibrated_plane(xyz, [rpy[0], rpy[1] + math.radians(2.0), rpy[2]])
+    rng = np.random.default_rng(0)
+    x, y = rng.uniform(0.3, 4.0, 20000), rng.uniform(-1.5, 1.5, 20000)
+    floor = np.c_[x, y, pitched[0] * x + pitched[1] * y + pitched[2] + rng.normal(0, 0.012, x.size)]
+    box = np.c_[rng.uniform(2.0, 2.3, 500), rng.uniform(-0.2, 0.2, 500), rng.uniform(0.09, 0.3, 500)]
+    box[:, 2] += pitched[0] * box[:, 0] + pitched[2]            # 9-30 cm above that floor
+    cloud = np.vstack([floor, box])
+    # with the fixed calibrated tilt, the far floor would be marked
+    assert len(obstacles(floor, guess, 0.07, 0.6)) > 1000
+    plane, n = fit_floor(cloud, guess)
+    assert n > 10000 and plausible(plane, guess, 6.0, 0.06)
+    assert len(obstacles(floor, plane, 0.07, 0.6)) < 20         # floor noise only
+    assert len(obstacles(box, plane, 0.07, 0.6)) > 400          # the box is still seen
+
+
+def test_with_obstacle_topic_moves_marking_and_gate():
+    import os
+    import yaml
+    from truck_hw.config import with_obstacle_topic
+    here = os.path.dirname(__file__)
+    with open(os.path.join(here, '..', '..', 'truck_sim', 'config', 'nav2.yaml')) as f:
+        nav2 = with_obstacle_topic(yaml.safe_load(f), '/lidar/obstacles')
+    for name in ('local_costmap', 'global_costmap'):
+        layer = nav2[name][name]['ros__parameters']['obstacle_layer']
+        assert layer['lidar_mark']['topic'] == '/lidar/obstacles'
+        assert layer['lidar_clear']['topic'] == '/lidar/points'     # clearing sees the floor
+    assert nav2['truck_cmd_gate']['ros__parameters']['lidar_topic'] == '/lidar/obstacles'
+
+
+def test_viz_cost_cells_pools_and_places_cells():
+    from types import SimpleNamespace as NS
+    import numpy as np
+    from truck_hw.truck_viz import cost_cells
+    info = NS(width=40, height=40, resolution=0.05, origin=NS(position=NS(x=-1.0, y=-1.0)))
+    data = np.zeros((40, 40), dtype=np.int16)
+    data[20, 30] = 100                                   # one lethal cell at x 0.525, y 0.025
+    cells, res = cost_cells(NS(info=info), data.ravel(), 0.0, 0.0, 5.0)
+    assert res == 0.1 and len(cells) == 1
+    x, y, v = cells[0]
+    assert v == 100 and abs(x - 0.55) < 0.051 and abs(y - 0.05) < 0.051
+
+
+def test_breakaway_effort_only_while_standing():
+    import os
+    import yaml
+    from truck_hw.actuator import SpeedControl
+    here = os.path.dirname(__file__)
+    with open(os.path.join(here, '..', 'config', 'truck_hw_pi.yaml')) as f:
+        sc = yaml.safe_load(f)['speed_control']
+    ctl = SpeedControl(sc)
+    # asked for a slow 0.1 m/s from standstill: at least the breakaway effort (after the rise ramp)
+    for _ in range(20):
+        e = ctl.step(0.1, 0.0, 0.05)
+    assert e >= sc['breakaway_effort'] - 1e-9
+    # once rolling, no floor: effort may drop below breakaway
+    ctl2 = SpeedControl(sc)
+    for _ in range(20):
+        e2 = ctl2.step(0.1, 0.12, 0.05)
+    assert e2 < sc['breakaway_effort']
+    # never above the cap
+    assert e <= sc['max_forward'] + 1e-9
+
+
+def test_decaying_obstacle_layer_config():
+    import os
+    import yaml
+    from truck_hw.config import with_decaying_obstacles
+    from truck_sim.config_tools import load_config
+    here = os.path.dirname(__file__)
+    cfg = load_config(os.path.join(here, '..', 'config', 'truck_real.yaml'), full_res=True)
+    with open(os.path.join(here, '..', '..', 'truck_sim', 'config', 'nav2.yaml')) as f:
+        nav2 = with_decaying_obstacles(yaml.safe_load(f), cfg['costmap']['decay'], '/lidar/obstacles',
+                                       '/lidar/points', 140.0, 100.0)
+    for name, decay in (('local_costmap', 0.5), ('global_costmap', 3.0)):
+        layer = nav2[name][name]['ros__parameters']['obstacle_layer']
+        assert layer['plugin'] == 'spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer'
+        assert layer['voxel_decay'] == decay
+        assert layer['lidar_mark']['topic'] == '/lidar/obstacles' and layer['lidar_mark']['marking']
+        clear = layer['lidar_clear']
+        assert clear['topic'] == '/lidar/points' and clear['model_type'] == 1
+        assert abs(clear['horizontal_fov_angle'] - math.radians(140)) < 1e-9
+
+
+def test_goal_yaw_tolerance_override():
+    import os
+    import yaml
+    from truck_hw.config import with_goal_yaw_tolerance
+    here = os.path.dirname(__file__)
+    with open(os.path.join(here, '..', '..', 'truck_sim', 'config', 'nav2.yaml')) as f:
+        nav2 = with_goal_yaw_tolerance(yaml.safe_load(f), 3.14)
+    gc = nav2['controller_server']['ros__parameters']['goal_checker']
+    assert gc['yaw_goal_tolerance'] == 3.14 and gc['xy_goal_tolerance'] == 0.15
+
+
+def test_remove_isolated_keeps_objects_drops_lone_points():
+    import numpy as np
+    from truck_hw.ground_filter import remove_isolated
+    rng = np.random.default_rng(1)
+    box = np.c_[rng.uniform(2.0, 2.3, 400), rng.uniform(-0.2, 0.2, 400), rng.uniform(0.1, 0.4, 400)]
+    lone = np.array([[0.9, 0.05, 0.12], [1.7, -0.4, 0.3], [3.0, 1.0, 0.2]])   # far from anything
+    out = remove_isolated(np.vstack([box, lone]))
+    assert len(out) >= 390                                    # (nearly) the whole box survives
+    for p in lone:
+        assert not np.any(np.all(np.isclose(out, p), axis=1))  # every lone point is gone
+    # a sparse but real thin post (points ~3 cm apart in a line) survives too
+    post = np.c_[np.full(15, 1.2), np.full(15, 0.0), np.linspace(0.08, 0.5, 15)]
+    assert len(remove_isolated(post)) >= 13                   # only its two end points may drop
+    assert len(remove_isolated(np.zeros((0, 3)))) == 0

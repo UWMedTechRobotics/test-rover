@@ -148,8 +148,10 @@ def main():
             report['status'] = {GoalStatus.STATUS_SUCCEEDED: 'SUCCEEDED',
                                 GoalStatus.STATUS_ABORTED: 'ABORTED',
                                 GoalStatus.STATUS_CANCELED: 'CANCELED'}.get(res.status, str(res.status))
-            report['error_code'] = int(res.result.error_code)
-            report['missed_waypoints'] = [int(m.index) for m in
+            # error_code: Jazzy only (Humble's NavigateToPose result is empty).
+            report['error_code'] = int(getattr(res.result, 'error_code', 0))
+            # missed_waypoints: Jazzy WaypointStatus objects, Humble plain int32 indices.
+            report['missed_waypoints'] = [int(getattr(m, 'index', m)) for m in
                                           getattr(res.result, 'missed_waypoints', [])]
         # Let the truck coast to rest before scoring the final position.
         end = time.monotonic() + 1.5

@@ -302,13 +302,14 @@ class ClickGoal(Node):
         response = future.result()
         self.arm.call_async(SetBool.Request(data=False))
         where = f'({xy[0]:.2f}, {xy[1]:.2f}) m' if xy else 'destination'
-        if response.status == 4 and response.result.error_code == 0:
+        # error_code / error_msg exist only in Jazzy's NavigateToPose result (empty on Humble).
+        code = getattr(response.result, 'error_code', 0)
+        if response.status == 4 and code == 0:
             self.status(f'SUCCESS: arrived at {where}. Truck disarmed; click again to continue.')
         else:
-            why = response.result.error_msg or NAV_RESULT.get(response.status,
-                                                               f'status {response.status}')
-            self.status(f'FAILED to reach {where}: {why} (error code '
-                        f'{response.result.error_code}). Truck disarmed.')
+            why = getattr(response.result, 'error_msg', '') or NAV_RESULT.get(
+                response.status, f'status {response.status}')
+            self.status(f'FAILED to reach {where}: {why} (error code {code}). Truck disarmed.')
 
 
 def main():

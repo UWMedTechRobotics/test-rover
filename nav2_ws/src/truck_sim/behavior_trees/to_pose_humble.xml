@@ -1,0 +1,70 @@
+<root main_tree_to_execute="MainTree">
+  <!-- ROS 2 Humble (BehaviorTree.CPP v3) copy of to_pose.xml, used by truck_hw real.launch.py on Humble.
+       Differences: no v4 format attribute on root; v3 has no Sleep node, so Nav2's Wait behaviour is used. -->
+  <!-- Replan (from the truck's current pose) every 3 s, or at once when the goal changes or the
+       path is blocked (IsPathValid). The periodic replan picks up obstacles the forward-only
+       LiDAR sees on the way.
+       The global costmap is never cleared:
+       the D1R only looks forward, so cleared obstacles beside and behind the truck would never
+       be seen again.
+       Normal planning is forward only (GridBased, Dubins). Reverse-capable planning
+       (GridBasedReverse, Reeds-Shepp) is used only (1) when no forward path exists, or (2) as the
+       fallback when backing up was not enough.
+       Each path is followed by the matching controller ({controller}): FollowPath never reverses,
+       FollowPathReverse may.
+       Recovery (up to 5 times), e.g. after "collision ahead" when something appeared close in
+       front: wait 2 s (a passer-by may clear); back up 0.25 m (BackUp, checked against the local
+       costmap's memory of the free space behind; through the safety gate, which refuses it with
+       reverse:=false, then it just times out); replan forward first.
+       Reeds-Shepp search on every plan added 5-10 cm reverse jogs at the start of ordinary
+       paths (not removed by reverse_penalty up to 30), hence forward first. -->
+  <BehaviorTree ID="MainTree">
+    <Sequence>
+    <SetBlackboard output_key="controller" value="FollowPath"/>
+    <RecoveryNode number_of_retries="5" name="NavigateRecovery">
+      <PipelineSequence name="PlanAndFollow">
+        <RateController hz="2.0">
+          <Fallback name="ReplanIfNeeded">
+            <ReactiveSequence>
+              <Inverter>
+                <PathExpiringTimer seconds="3" path="{path}"/>
+              </Inverter>
+              <Inverter>
+                <GlobalUpdatedGoal/>
+              </Inverter>
+              <IsPathValid path="{path}"/>
+            </ReactiveSequence>
+            <Fallback name="ForwardThenReverse">
+              <Sequence>
+                <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+                <SetBlackboard output_key="controller" value="FollowPath"/>
+              </Sequence>
+              <Sequence>
+                <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBasedReverse"/>
+                <SetBlackboard output_key="controller" value="FollowPathReverse"/>
+              </Sequence>
+            </Fallback>
+          </Fallback>
+        </RateController>
+        <FollowPath path="{path}" controller_id="{controller}" goal_checker_id="goal_checker"/>
+      </PipelineSequence>
+      <Sequence name="WaitBackUpReplan">
+        <Wait wait_duration="2"/>
+        <ForceSuccess>
+          <BackUp backup_dist="0.25" backup_speed="0.1" time_allowance="6.0"/>
+        </ForceSuccess>
+        <Fallback>
+          <Sequence>
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+            <SetBlackboard output_key="controller" value="FollowPath"/>
+          </Sequence>
+          <Sequence>
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBasedReverse"/>
+            <SetBlackboard output_key="controller" value="FollowPathReverse"/>
+          </Sequence>
+        </Fallback>
+      </Sequence>
+    </RecoveryNode>
+    </Sequence>
+  </BehaviorTree>
+</root>

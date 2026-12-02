@@ -70,3 +70,22 @@ def test_single_wall_does_not_run_away():
         pose = odom.register(single_wall_scan(rng))
     assert odom.degenerate
     assert np.linalg.norm(pose[:2, 3]) < 0.05
+
+
+def test_strong_vertical_does_not_flag_forward_as_degenerate():
+    """Real D1R scans (2026-12-01): vertical ~20x forward, forward/sideways 0.34. Not degenerate."""
+    import numpy as np
+    from truck_sim.gicp_odometry import GicpOdometry
+    try:
+        odom = GicpOdometry()
+    except RuntimeError:
+        import pytest
+        pytest.skip('small_gicp not installed')
+    H = np.zeros((6, 6))
+    H[3:6, 3:6] = np.diag([72885.0, 215835.0, 1475543.0])   # measured x, y, z
+    step = odom.constrain_step([0.03, 0.0, 0.0], [0.0, 0.0, 0.0], H)
+    assert not odom.degenerate and np.allclose(step, [0.03, 0.0, 0.0])
+    # a real single-wall case is still caught: forward 0.01 of sideways -> prediction used
+    H[3:6, 3:6] = np.diag([2000.0, 215835.0, 1475543.0])
+    step = odom.constrain_step([0.03, 0.0, 0.0], [0.0, 0.0, 0.0], H)
+    assert odom.degenerate and abs(step[0]) < 1e-9

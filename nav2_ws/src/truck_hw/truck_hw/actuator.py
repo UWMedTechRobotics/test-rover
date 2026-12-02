@@ -119,6 +119,9 @@ class SpeedControl:
         for key in ('feedforward', 'kp', 'ki', 'integral_limit', 'max_forward', 'max_reverse',
                     'rise_rate', 'overspeed', 'stall_time', 'stall_speed'):
             setattr(self, key, float(cfg[key]))
+        # Optional: least effort while asked to move but not yet moving (static friction). The real
+        # truck sat still for seconds on 16-18 % throttle with the integral building slowly.
+        self.breakaway = float(cfg.get('breakaway_effort', 0.0))
         if not (0 < self.max_forward <= 1 and 0 < self.max_reverse <= 1):
             raise ValueError('speed_control.max_forward / max_reverse must be in (0, 1]')
         self.fault = ''
@@ -150,6 +153,8 @@ class SpeedControl:
             self.integral = clamp(self.integral + self.ki * error * dt, -self.integral_limit,
                                   self.integral_limit)
         wanted = clamp(raw, 0.0, cap)
+        if self.breakaway > 0 and abs(measured) < self.stall_speed:
+            wanted = max(wanted, min(self.breakaway, cap))
         magnitude = min(wanted, abs(self.effort) + self.rise_rate * dt)
         if driving:
             # Pushing as hard as it ever will: at the cap, or the integral cannot grow further.

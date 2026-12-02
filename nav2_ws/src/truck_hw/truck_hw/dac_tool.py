@@ -20,8 +20,11 @@ from .exit_guard import ignore_signals, stop_on_signals
 
 
 def default_config():
+    """truck_hw_pi.yaml (the Orange Pi truck's own settings) when installed, else truck_hw.yaml."""
     from ament_index_python.packages import get_package_share_directory
-    return os.path.join(get_package_share_directory('truck_hw'), 'config', 'truck_hw.yaml')
+    config = os.path.join(get_package_share_directory('truck_hw'), 'config')
+    pi = os.path.join(config, 'truck_hw_pi.yaml')
+    return pi if os.path.exists(pi) else os.path.join(config, 'truck_hw.yaml')
 
 
 def parse(line, positions, limits, neutral):
@@ -48,7 +51,9 @@ def main():
     parser.add_argument('--hold', type=float, default=2.0)
     parser.add_argument('--save-neutral', action='store_true')
     args = parser.parse_args()
-    with open(args.config or default_config()) as stream:
+    config = args.config or default_config()
+    print(f'config: {config}')
+    with open(config) as stream:
         cfg = yaml.safe_load(stream)
     neutral = float(cfg['throttle']['neutral'])
     centre = next((float(p) for a, p in cfg['steering']['table'] if float(a) == 0.0), 0.5)

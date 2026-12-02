@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Truck View</title>
+<style>
+  :root{--bg:#0b0d10;--panel:rgba(20,24,29,.85);--text:#e8ecf1;--dim:#8a94a3;--ok:#2ecc71;--bad:#ff4d4f}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;overflow:hidden}
+  canvas{display:block}
+  #hud{position:fixed;top:0;left:0;right:0;display:flex;gap:14px;align-items:center;flex-wrap:wrap;
+       padding:10px 16px;background:linear-gradient(rgba(11,13,16,.95),rgba(11,13,16,0));z-index:2}
+  .pill{padding:4px 12px;border-radius:999px;font-weight:600;font-size:14px;background:var(--panel)}
+  .big{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
+  .unit{font-size:13px;color:var(--dim);margin-left:4px}
+  .kv{font-size:13px;color:var(--dim)} .kv b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+  #ctl{position:fixed;right:16px;bottom:16px;display:flex;gap:8px;z-index:2}
+  button{background:var(--panel);color:var(--text);border:1px solid #2a313a;border-radius:8px;padding:8px 12px;font-size:14px;cursor:pointer}
+  button.on{border-color:#3aa0ff;color:#3aa0ff}
+  #legend{position:fixed;left:16px;bottom:16px;font-size:12px;color:var(--dim);z-index:2;line-height:1.7;
+          background:var(--panel);padding:8px 10px;border-radius:8px}
+  .sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+  #stale{position:fixed;left:0;right:0;top:45%;text-align:center;font-size:20px;color:var(--bad);display:none;z-index:3}
+  @media (max-width:600px){#legend{display:none}.big{font-size:26px}}
+</style></head><body>
+<div id="hud">
+  <span id="gate" class="pill">connecting…</span>
+  <span><span id="speed" class="big">0.00</span><span class="unit">m/s</span></span>
+  <span class="kv">target <b id="target">–</b></span>
+  <span class="kv">throttle <b id="thr">–</b></span>
+  <span class="kv">steer <b id="steer">–</b></span>
+  <span class="kv">odometry <b id="track">–</b></span>
+  <span class="kv">nearest ahead <b id="near">–</b></span>
+  <span class="kv">to goal <b id="togo">–</b></span>
+</div>
+<div id="stale">no data from the truck</div>
+<div id="legend">
+  <div><span class="sw" style="background:#ff4d4f"></span>blocked</div>
+  <div><span class="sw" style="background:#ff8a3d"></span>too close for the truck</div>
+  <div><span class="sw" style="background:rgba(245,166,35,.6)"></span>keep-away cost</div>
+  <div><span class="sw" style="background:#e8ecf1"></span>obstacles (LiDAR, true height)</div>
+  <div><span class="sw" style="background:#35506f"></span>floor (LiDAR)</div>
+  <div><span class="sw" style="background:#3aa0ff"></span>planned path</div>
+  <div><span class="sw" style="background:#c48bff"></span>collision check ahead</div>
+</div>
+<div id="ctl"><button id="view">Top view</button><button id="zin">+</button><button id="zout">−</button></div>
+<script type="module">
+import * as THREE from '/three.module.min.js';
+
+// ---------- scene: three.js Y is up; map (x, y) -> (x, -y) on the ground plane ----------
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0d10);
+scene.fog = new THREE.Fog(0x0b0d10, 6, 14);
+const camera = new THREE.PerspectiveCamera(55, 1, 0.05, 60);
+scene.add(new THREE.HemisphereLight(0xcfd8e3, 0x0b0d10, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 0.9); sun.position.set(3,6,2); scene.add(sun);
+function resize(){renderer.setSize(innerWidth,innerHeight); camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix();}
+addEventListener('resize',resize); resize();
+const W = (x,y,z=0) => new THREE.Vector3(x, z, -y);
+
+// ground grid that follows the truck (1 m squares)
+const grid = new THREE.GridHelper(30, 30, 0x1f2833, 0x161c23); scene.add(grid);
+
+// truck model (base_link = ground under the rear axle; outline set from the server)
+const truck = new THREE.Group(); scene.add(truck);
+const bodyMat = new THREE.MeshStandardMaterial({color:0xdfe5ec, roughness:.5, metalness:.2});
+const darkMat = new THREE.MeshStandardMaterial({color:0x22282f, roughness:.8});
+let truckBuilt=false;
+function buildTruck([xmin,xmax,hw]){
+  const L=xmax-xmin, Wd=2*hw;
+  const chassis=new THREE.Mesh(new THREE.BoxGeometry(L,0.07,Wd), bodyMat); chassis.position.set(xmin+L/2,0.06,0);
+  const cab=new THREE.Mesh(new THREE.BoxGeometry(L*0.32,0.08,Wd*0.9), bodyMat); cab.position.set(xmax-L*0.42,0.13,0);
+  const lidar=new THREE.Mesh(new THREE.BoxGeometry(0.045,0.037,0.092), darkMat); lidar.position.set(0.19,0.19,0);
+  truck.add(chassis,cab,lidar);
+  for(const [x,s] of [[0,1],[0,-1],[0.2,1],[0.2,-1]]){
+    const w=new THREE.Mesh(new THREE.CylinderGeometry(0.035,0.035,0.02,16), darkMat);
+    w.rotation.x=Math.PI/2; w.position.set(x,0.035,s*(hw-0.01)); truck.add(w);
+  }
+  truckBuilt=true;
+}
+
+// point clouds
+function cloud(color,size){
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute([],3));
+  const pts=new THREE.Points(g,new THREE.PointsMaterial({color,size,sizeAttenuation:true}));
+  pts.frustumCulled = false; scene.add(pts); return pts;
+}
+const floorPts=cloud(0x35506f,0.02), obstPts=cloud(0xe8ecf1,0.035);
+function setCloud(pts,list){
+  const a=new Float32Array(list.length*3);
+  list.forEach(([x,y,z],i)=>{a[3*i]=x; a[3*i+1]=Math.max(z,0.005); a[3*i+2]=-y;});
+  pts.geometry.setAttribute('position',new THREE.BufferAttribute(a,3)); pts.geometry.computeBoundingSphere();
+}
+
+// costmap as instanced blocks: lethal = tall red, inscribed = low orange, cost = flat amber tile
+const MAXC=6000, dummy=new THREE.Object3D();
+const costMesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),
+  new THREE.MeshStandardMaterial({transparent:true,opacity:.85,roughness:.7}), MAXC);
+costMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(costMesh);
+// The instances move every update; three.js computes the culling bounds once (around the map
+// origin) and then skipped the blocks whenever that point was off-screen (chase view). Draw always.
+costMesh.frustumCulled = false;
+const cRed=new THREE.Color(0xff4d4f), cOrange=new THREE.Color(0xff8a3d), cAmber=new THREE.Color(0xf5a623), cTmp=new THREE.Color();
+function setCost(cells,res){
+  const n=Math.min(cells.length,MAXC);
+  for(let i=0;i<n;i++){
+    const [x,y,v]=cells[i];
+    const h = v>=100?0.22 : v>=99?0.06 : 0.008;
+    dummy.position.set(x,h/2,-y); dummy.scale.set(res*0.96,h,res*0.96); dummy.updateMatrix();
+    costMesh.setMatrixAt(i,dummy.matrix);
+    if(v>=100) cTmp.copy(cRed); else if(v>=99) cTmp.copy(cOrange);
+    else cTmp.copy(cAmber).multiplyScalar(0.25+0.6*v/98);
+    costMesh.setColorAt(i,cTmp);
+  }
+  costMesh.count=n; costMesh.instanceMatrix.needsUpdate=true; if(costMesh.instanceColor) costMesh.instanceColor.needsUpdate=true;
+}
+
+// ribbons on the floor (path, collision arc)
+function ribbon(color,opacity,y){
+  const m=new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({color,transparent:true,opacity,side:THREE.DoubleSide,depthWrite:false}));
+  m.position.y=y; m.frustumCulled = false; scene.add(m); return m;
+}
+const pathGlow=ribbon(0x3aa0ff,.18,0.012), pathLine=ribbon(0x3aa0ff,.95,0.014), arcBand=ribbon(0xc48bff,.35,0.01);
+function setRibbon(mesh,pts,width){
+  if(pts.length<2){mesh.visible=false;return;} mesh.visible=true;
+  const pos=[], idx=[];
+  for(let i=0;i<pts.length;i++){
+    const a=pts[Math.max(i-1,0)], b=pts[Math.min(i+1,pts.length-1)];
+    let dx=b[0]-a[0], dy=b[1]-a[1]; const l=Math.hypot(dx,dy)||1; dx/=l; dy/=l;
+    const nx=-dy*width/2, ny=dx*width/2, [x,y]=pts[i];
+    pos.push(x+nx,0,-(y+ny), x-nx,0,-(y-ny));
+    if(i) idx.push(2*i-2,2*i-1,2*i, 2*i-1,2*i+1,2*i);
+  }
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); g.setIndex(idx);
+  mesh.geometry.dispose(); mesh.geometry=g;
+}
+const goalPin=new THREE.Mesh(new THREE.CylinderGeometry(0.03,0.03,0.4,12), new THREE.MeshStandardMaterial({color:0x3aa0ff,emissive:0x0d3a66}));
+const goalRing=new THREE.Mesh(new THREE.RingGeometry(0.12,0.16,32), new THREE.MeshBasicMaterial({color:0x3aa0ff,side:THREE.DoubleSide}));
+goalRing.rotation.x=-Math.PI/2; scene.add(goalPin,goalRing);
+const look=new THREE.Mesh(new THREE.SphereGeometry(0.035,16,8), new THREE.MeshBasicMaterial({color:0xffffff})); scene.add(look);
+
+// ---------- data ----------
+let S=null, lastOk=0, lastSeen='';
+async function poll(){
+  try{const r=await fetch('/state',{cache:'no-store'}); S=await r.json(); lastOk=Date.now(); apply();}catch(e){}
+  setTimeout(poll,200);
+}
+function apply(){
+  if(!truckBuilt && S.outline) buildTruck(S.outline);
+  setCloud(floorPts,S.floor); setCloud(obstPts,S.obst); setCost(S.cost,S.cost_res);
+  setRibbon(pathGlow,S.path,0.16); setRibbon(pathLine,S.path,0.045); setRibbon(arcBand,S.arc,0.145);
+  const g=S.path.length?S.path[S.path.length-1]:null;
+  goalPin.visible=goalRing.visible=!!g;
+  if(g){goalPin.position.copy(W(g[0],g[1],0.2)); goalRing.position.copy(W(g[0],g[1],0.005));}
+  look.visible=!!S.lookahead; if(S.lookahead) look.position.copy(W(S.lookahead[0],S.lookahead[1],0.05));
+  hud();
+}
+poll();
+
+// ---------- camera: chase (Tesla-style) or top view ----------
+let top=false, dist=1.6;
+document.getElementById('view').onclick=e=>{top=!top; e.target.classList.toggle('on',top); e.target.textContent=top?'Chase view':'Top view';};
+document.getElementById('zin').onclick=()=>dist=Math.max(0.6,dist/1.25);
+document.getElementById('zout').onclick=()=>dist=Math.min(6,dist*1.25);
+addEventListener('wheel',e=>{dist=Math.max(0.6,Math.min(6,dist*(e.deltaY<0?1/1.1:1.1)))});
+const camPos=new THREE.Vector3(-2,1.5,0), camTgt=new THREE.Vector3();
+function frame(){
+  requestAnimationFrame(frame);
+  document.getElementById('stale').style.display=(Date.now()-lastOk>1500)?'block':'none';
+  if(S&&S.pose){
+    const {x,y,yaw}=S.pose;
+    truck.position.copy(W(x,y)); truck.rotation.y=yaw;
+    grid.position.set(Math.round(x),0,Math.round(-y));
+    const f=[Math.cos(yaw),Math.sin(yaw)];
+    let pos, tgt;
+    if(top){ pos=W(x+f[0]*1.2,y+f[1]*1.2,4.5*dist/1.6); tgt=W(x+f[0]*1.2+0.001*f[0],y+f[1]*1.2,0);
+             camera.up.set(f[0],0,-f[1]); }
+    else   { pos=W(x-f[0]*1.1*dist,y-f[1]*1.1*dist,0.75*dist); tgt=W(x+f[0]*1.6,y+f[1]*1.6,0);
+             camera.up.set(0,1,0); }
+    camPos.lerp(pos,0.15); camTgt.lerp(tgt,0.15);
+    camera.position.copy(camPos); camera.lookAt(camTgt);
+  }
+  renderer.render(scene,camera);
+}
+frame();
+
+// ---------- HUD ----------
+function hud(){
+  const g=S.gate||{}, d=S.driver||{}, el=document.getElementById('gate');
+  if(g.armed){ const stop=(g.out_v===0 && Math.abs(g.command_v||0)>0.01);
+    el.textContent=(stop?'STOPPING · ':'ARMED · ')+g.reason; el.style.background=stop?'var(--bad)':'var(--ok)'; el.style.color='#0b0d10'; }
+  else { el.textContent='DISARMED · '+(g.reason||'–'); el.style.background='var(--panel)'; el.style.color='var(--text)'; }
+  document.getElementById('speed').textContent=(S.speed||0).toFixed(2);
+  document.getElementById('target').textContent=g.out_v!=null? g.out_v.toFixed(2)+' m/s':'–';
+  const tv=d.throttle!=null? d.throttle*4.096 : null, sv=d.steering!=null? d.steering*4.096 : null;
+  document.getElementById('thr').textContent= tv!=null? ((tv-1.58)/(tv>=1.58?1.35:1.0)*100).toFixed(0)+' %':'–';
+  document.getElementById('steer').textContent= sv!=null? (sv>1.67?'left ':sv<1.65?'right ':'')+Math.abs((sv-1.66)/(sv>1.66?1.24:1.62)*100).toFixed(0)+' %':'–';
+  const tr=document.getElementById('track'); tr.textContent=S.tracking?'tracking':'LOST'; tr.style.color=S.tracking?'var(--ok)':'var(--bad)';
+  document.getElementById('near').textContent=S.nearest!=null? S.nearest.toFixed(2)+' m':'clear';
+  document.getElementById('togo').textContent=S.togo!=null? S.togo.toFixed(2)+' m':'–';
+}
+</script></body></html>

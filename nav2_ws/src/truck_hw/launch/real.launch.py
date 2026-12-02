@@ -18,9 +18,12 @@ from launch_ros.actions import Node
 import xacro
 import yaml
 
-from truck_hw.config import without_sim_time
+from truck_hw.config import (ekf_for_humble, for_humble, turning_radius, with_footprint, with_gate, with_inflation_radius,
+                             with_obstacle_topic, with_decaying_obstacles,
+                             with_goal_yaw_tolerance,
+                             with_min_obstacle_height, with_turning_radius, without_sim_time)
 from truck_sim.config_tools import load_config, self_filter_box
-from truck_sim.geometry import truck_outline, write_arena_map
+from truck_sim.geometry import footprint_polygon, truck_outline, write_arena_map
 
 NAV2_NODES = [('nav2_map_server', 'map_server'), ('nav2_planner', 'planner_server'),
               ('nav2_controller', 'controller_server'), ('nav2_bt_navigator', 'bt_navigator'),
@@ -32,15 +35,41 @@ def launch_setup(context):
     sim = get_package_share_directory('truck_sim')
     out_dir = tempfile.mkdtemp(prefix='truck_real_')
 
-    def real_yaml(name, path):
+    humble = os.environ.get('ROS_DISTRO') == 'humble'
+
+    def real_yaml(name, path, adapt=lambda d: d):
         out = os.path.join(out_dir, name)
         with open(path) as src, open(out, 'w') as dst:
-            yaml.safe_dump(without_sim_time(yaml.safe_load(src)), dst, sort_keys=False)
+            yaml.safe_dump(adapt(without_sim_time(yaml.safe_load(src))), dst, sort_keys=False)
         return out
 
-    nav2 = real_yaml('nav2.yaml', value('nav2_params'))
-    ekf = real_yaml('ekf.yaml', os.path.join(sim, 'config', 'ekf.yaml'))
     cfg = load_config(value('config'), full_res=True)
+
+    def adapt_nav2(params):
+        # nav2.yaml carries the SIMULATED truck's footprint as a fixed string; use the real one.
+        with_footprint(params, footprint_polygon(cfg))
+        with_turning_radius(params, turning_radius(cfg['wheels']['wheelbase'],
+                                                   cfg['steering']['max_angle_deg']))
+        if cfg.get('costmap', {}).get('min_obstacle_height') is not None:
+            with_min_obstacle_height(params, cfg['costmap']['min_obstacle_height'])
+        with_gate(params, cfg.get('gate'))
+        if cfg.get('goal', {}).get('yaw_tolerance') is not None:
+            with_goal_yaw_tolerance(params, cfg['goal']['yaw_tolerance'])
+        if cfg.get('costmap', {}).get('inflation_radius') is not None:
+            with_inflation_radius(params, cfg['costmap']['inflation_radius'])
+        if cfg.get('costmap', {}).get('obstacle_topic'):
+            with_obstacle_topic(params, cfg['costmap']['obstacle_topic'])
+        decay = cfg.get('costmap', {}).get('decay')
+        if decay:   # Spatio-Temporal Voxel Layer: obstacles out of view fade (ros-humble-spatio-temporal-voxel-layer)
+            with_decaying_obstacles(
+                params, decay, cfg['costmap'].get('obstacle_topic') or '/lidar/points', '/lidar/points',
+                h_fov_deg=2 * max(abs(float(v)) for v in cfg['lidar']['horizontal_fov_deg']),
+                v_fov_deg=2 * max(abs(float(v)) for v in cfg['lidar']['vertical_fov_deg']))
+        return for_humble(params) if humble else params
+
+    nav2 = real_yaml('nav2.yaml', value('nav2_params'), adapt_nav2)
+    ekf = real_yaml('ekf.yaml', os.path.join(sim, 'config', 'ekf.yaml'),
+                    ekf_for_humble if humble else (lambda d: d))
     with open(value('hw_config')) as stream:
         hw = yaml.safe_load(stream)
     with open(value('planning_area')) as stream:
@@ -65,22 +94,37 @@ def launch_setup(context):
              parameters=[{'robot_description': urdf}]),
         Node(package='tf2_ros', executable='static_transform_publisher', output='log',
              arguments=['--frame-id', 'map', '--child-frame-id', 'odom']),
-        Node(package='bno055', executable='bno055', name='bno055', output='screen',
+        Node(package='truck_hw', executable='bno055_i2c', name='bno055', output='screen',
              condition=IfCondition(LaunchConfiguration('start_imu')),
-             parameters=[{'ros_topic_prefix': 'bno055/', 'frame_id': cfg['bno055']['frame_id'],
-                          'connection_type': imu['connection_type'], 'uart_port': imu['uart_port'],
+             parameters=[{'frame_id': cfg['bno055']['frame_id'], 'topic': cfg['bno055']['imu_topic'],
                           'i2c_bus': int(imu['i2c_bus']), 'i2c_addr': int(imu['i2c_addr']),
+                          'axis_map_config': int(imu.get('axis_map_config', 0x06)),
+                          'axis_map_sign': int(imu.get('axis_map_sign', 0x04)),
                           'operation_mode': int(imu['operation_mode']),
-                          'data_query_frequency': int(imu['rate'])}]),
-        Node(package='seyond', executable='seyond_node', output='screen',
+                          'rate': float(imu['rate'])}]),
+        # Humble: seyond_mapping's driver (source ~/lidar/inno-lidar-sdk/ros2_mapping_ws first).
+        Node(package='seyond_mapping', executable='seyond_pointcloud_node', output='screen',
              condition=IfCondition(LaunchConfiguration('start_lidar')),
-             parameters=[{'config_path': value('seyond_config')}]),
+             parameters=[value('seyond_config')],
+             remappings=[('points', lidar['input_topic'])]),
         Node(package='truck_hw', executable='lidar_adapter', output='screen',
              parameters=[{'input_topic': lidar['input_topic'], 'axes': lidar['axes'],
                           'restamp': bool(lidar['restamp'])}]),
         Node(package='truck_sim', executable='cloud_filter', output='screen',
              parameters=[{'enabled': bool(cfg['self_filter']['enabled']), **mount,
                           'box_min': box_min.tolist(), 'box_max': box_max.tolist()}]),
+        # Per-scan floor fit -> /lidar/obstacles (real truck: the chassis pitches when driving).
+        Node(package='truck_hw', executable='ground_filter', output='screen',
+             condition=IfCondition(str(bool(cfg.get('costmap', {}).get('obstacle_topic'))).lower()),
+             parameters=[{**mount, 'input_topic': '/lidar/points',
+                          'output_topic': cfg.get('costmap', {}).get('obstacle_topic') or '/lidar/obstacles',
+                          'min_height': float(cfg.get('costmap', {}).get('min_obstacle_height', 0.07)),
+                          'max_height': 0.6}]),
+        # Live browser view (read-only): http://<pi>:8090
+        Node(package='truck_hw', executable='truck_viz', output='log',
+             condition=IfCondition(LaunchConfiguration('viz')),
+             parameters=[{**mount, 'outline': [float(v) for v in truck_outline(cfg)],
+                          'obstacle_topic': cfg.get('costmap', {}).get('obstacle_topic') or '/lidar/points'}]),
         Node(package='truck_sim', executable='lidar_odometry', output='screen',
              parameters=[os.path.join(sim, 'config', 'lidar_odometry.yaml'), mount]),
         Node(package='robot_localization', executable='ekf_node', name='ekf_filter_node',
@@ -97,8 +141,9 @@ def launch_setup(context):
         if name in ('controller_server', 'bt_navigator'):
             overrides['odom_topic'] = '/odometry/filtered'
         if name == 'bt_navigator':
-            for key, file in (('default_nav_to_pose_bt_xml', 'to_pose.xml'),
-                              ('default_nav_through_poses_bt_xml', 'through_poses.xml')):
+            suffix = '_humble' if humble else ''   # BehaviorTree.CPP v3 copies on Humble
+            for key, file in (('default_nav_to_pose_bt_xml', f'to_pose{suffix}.xml'),
+                              ('default_nav_through_poses_bt_xml', f'through_poses{suffix}.xml')):
                 overrides[key] = os.path.join(sim, 'behavior_trees', file)
         actions.append(Node(package=package, executable=name, name=name, output='log',
                             parameters=[nav2, overrides], remappings=[('cmd_vel', '/nav/cmd_vel')]))
@@ -127,13 +172,15 @@ def generate_launch_description():
     sim = os.path.join(get_package_share_directory('truck_sim'), 'config')
     hw = os.path.join(get_package_share_directory('truck_hw'), 'config')
     return LaunchDescription([
-        DeclareLaunchArgument('config', default_value=os.path.join(sim, 'truck.yaml')),
-        DeclareLaunchArgument('hw_config', default_value=os.path.join(hw, 'truck_hw.yaml')),
+        DeclareLaunchArgument('config', default_value=os.path.join(hw, 'truck_real.yaml')),
+        # The Orange Pi truck's own settings (truck_hw.yaml keeps the generic placeholders).
+        DeclareLaunchArgument('hw_config', default_value=os.path.join(hw, 'truck_hw_pi.yaml')),
         DeclareLaunchArgument('nav2_params', default_value=os.path.join(sim, 'nav2.yaml')),
         DeclareLaunchArgument('planning_area', default_value=os.path.join(sim, 'planning_area.yaml')),
         DeclareLaunchArgument('backend', default_value='', description='Override dac.backend, e.g. mock'),
         DeclareLaunchArgument('start_imu', default_value='true'),
         DeclareLaunchArgument('start_lidar', default_value='true'),
+        DeclareLaunchArgument('viz', default_value='true', description='Browser view on port 8090'),
         DeclareLaunchArgument('seyond_config', default_value=os.path.join(hw, 'seyond.yaml')),
         DeclareLaunchArgument('max_speed', default_value='0.3', description='Gate speed cap, m/s'),
         # Reversing is blind (no LiDAR behind) and the remote's reverse behaviour is unmeasured.

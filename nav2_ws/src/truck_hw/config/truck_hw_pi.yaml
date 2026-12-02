@@ -1,0 +1,94 @@
+# ORANGE PI TRUCK (ROS 2 Humble): this truck's hardware settings, used by real.launch.py and
+# dac_tool by default on the Pi. truck_hw.yaml keeps the generic placeholders (and the unit tests).
+# Real truck: DAC -> remote's potentiometer inputs -> radio -> truck.
+#
+# POSITIONS are DAC output as a fraction of the DAC supply, 0.0 to 1.0. Power the DAC from the
+# remote's own potentiometer supply rail, so position = where the pot wiper would be.
+# Every value marked MEASURE is a placeholder. Measure it on the real remote with `dac_tool`
+# (wheels off the ground), then set calibrated: true. The driver refuses a real DAC until then.
+# Set true 2026-12-01: voltages from car_control.py (verified on the truck), forward/reverse start
+# measured with dac_tool, steering lock estimated (15 deg). Speed-control gains are still the
+# simulation's (not measured on this truck).
+calibrated: true
+
+dac:
+  backend: mcp4728          # mcp4728 (4 channels), mcp4725 (one chip per channel) or mock
+  # Orange Pi truck: internal 4.096 V reference (position 1.0 = 4.096 V), the same as
+  # ~/car_control.py and the neutral saved in the DAC's EEPROM. 'vdd' = fraction of the DAC supply.
+  # Position = volts / 4.096. Volts below were verified on the truck (car_control.py, 2026-11-27).
+  reference: internal
+  i2c_bus: 2                # Orange Pi 5 Plus pins 3/5 with overlay i2c2-m0; CHECK with `i2cdetect -l`
+  addresses: {steering: 0x60, throttle: 0x60}  # mcp4728: same chip; mcp4725: 0x60 and 0x61
+  channels: {steering: 0, throttle: 1}         # mcp4728 outputs A=0 B=1 C=2 D=3; unused for mcp4725
+
+steering:
+  # [wheel angle in degrees (+ = left), position], measured at several points; linear in between.
+  # Positions verified: full right 0.04 V, centre 1.66 V, full left 2.90 V.
+  # Full-lock ANGLE: estimated 15-20 deg by eye (2026-12-01), the low end used (= truck_real.yaml
+  # steering.max_angle_deg). MEASURE with a full-lock circle (stage 5a).
+  table:
+    - [-20.0, 0.00977]      # full right, 0.04 V
+    - [0.0, 0.40527]        # centre, 1.66 V
+    - [20.0, 0.70801]       # full left, 2.90 V
+  limits: [0.00977, 0.70801]  # the verified end positions
+  max_rate: 3.0             # position per second
+
+throttle:
+  neutral: 0.38574          # 1.58 V, verified (and saved as the DAC's power-up output)
+  forward_start: 0.43       # 1.76 V: wheels just start turning forward (dac_tool, wheels up, 2026-12-01)
+  forward_full: 0.71533     # 2.93 V, verified full forward
+  reverse_start: 0.34       # 1.39 V: wheels just start turning backward from standstill (dac_tool, 2026-12-01)
+  reverse_full: 0.14160     # 0.58 V, verified full reverse
+  limits: [0.14160, 0.71533]
+  # brake_first: after driving forward this ESC brakes first; reverse needs a tap, neutral, reverse.
+  # direct: reverse works after a moment at neutral. MEASURE (try it with dac_tool).
+  reverse_mode: direct      # reverses directly, also right after driving forward (Nav2 back-ups, 2026-12-01)
+  neutral_dwell: 0.3        # s at neutral when changing direction
+  brake_tap: 0.2            # s, brake_first only
+
+speed_control:
+  # throttle = feedforward * speed + PI(speed error), as a fraction of start..full, then capped.
+  # The measured speed is the LiDAR/IMU EKF, about 10 Hz and delayed: keep the gains low.
+  # Chosen from a sweep over 72 simulated motors (gain, dead zone, lag, delay), not on the truck.
+  feedforward: 0.10         # MEASURE: throttle fraction per m/s; kept below the true value (no lurch)
+  kp: 0.06
+  ki: 0.05                  # sim 0.15; lowered 2026-12-01: integral built up while starting -> 0.47 m/s for a 0.30 target
+  breakaway_effort: 0.06    # ~18 % throttle while asked to move but still standing (static friction; 2026-12-01)
+  integral_limit: 0.20
+  max_forward: 0.076        # = 20 % throttle in car_control.py terms (1.85 V); 25 % reached 0.47 m/s, near the 0.5 overspeed latch
+  max_reverse: 0.077        # = 25 % reverse in car_control.py terms (1.33 V)
+  rise_rate: 0.6            # fraction per s (falling is immediate)
+  overspeed: 0.50           # m/s measured (EKF) -> neutral, latched. Keep below 0.6: the LiDAR odometry
+                            # caps its step at 0.6 m/s, so a faster truck still reads 0.6.
+  stall_time: 2.0           # s pushing as hard as it can without moving -> neutral, latched (motor heat)
+  stall_speed: 0.03
+
+safety:
+  rate: 50.0                # Hz DAC refresh
+  command_timeout: 0.3      # s without a command -> neutral
+  odom_timeout: 0.5         # s without measured speed -> neutral
+  gate_timeout: 0.5         # s without /nav/safety_status -> neutral (an armed gate is required)
+  # GPIO toggled every loop while healthy, for an external watchdog relay (see README_real_truck.md).
+  heartbeat_chip: ''        # e.g. /dev/gpiochip1; empty = no heartbeat
+  heartbeat_line: 0
+
+lidar:                      # LiDAR driver cloud -> /lidar/points_raw in lidar_link
+  # Orange Pi (Humble): seyond_mapping's seyond_pointcloud_node from
+  # ~/lidar/inno-lidar-sdk/ros2_mapping_ws (already X forward, Y left, Z up; stamped on arrival
+  # with the Pi's clock). Official seyond_ros_driver: /seyond_lidar/pointcloud.
+  input_topic: /seyond/points
+  axes: 'x,y,z'             # driver axes that point Forward,Left,Up
+  # true = stamp with arrival time. Use only if the driver's stamps are not the Orange Pi's clock.
+  restamp: false
+
+imu:                        # truck_hw bno055_i2c (Humble; the Jazzy apt driver is not used)
+  i2c_bus: 5                # header pins 27 (SDA) / 28 (SCL), overlay rk3588-i2c5-m3; DAC is on bus 2
+  i2c_addr: 0x29            # ADR pin high
+  # Board stands on its edge: sensor +X up, +Y forward, -Z right (measured 2026-11-27).
+  # Remapped on the chip to X right, Y forward, Z up. Re-measure if the board is re-mounted.
+  axis_map_config: 0x06
+  axis_map_sign: 0x04
+  # 0x08 = IMU mode: gyro + accelerometer, no magnetometer (motor and indoor steel disturb it).
+  # Heading starts at 0, which is what the EKF uses (imu0_relative). 0x0C = NDOF with magnetometer.
+  operation_mode: 0x08
+  rate: 50

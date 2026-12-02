@@ -78,19 +78,28 @@ class GicpOdometry:
     def constrain_step(self, step, predicted, hessian, rotation=np.eye(3)):
         """Translation of this scan's step (scan frame), made safe.
 
-        hessian: small_gicp 6x6 (rotation first, then translation, in the scan frame). Directions
-        whose eigenvalue is below degenerate_ratio x the strongest are not measured by this scan:
-        there the decayed prediction replaces GICP's value. The result is capped at max_step.
+        hessian: small_gicp 6x6 (rotation first, then translation, in the scan frame). Horizontal
+        directions whose eigenvalue is below degenerate_ratio x the strongest HORIZONTAL one are
+        not measured by this scan: there the decayed prediction replaces GICP's value. The result
+        is capped at max_step.
         rotation: this scan's rotation relative to the previous one (step is in the previous
         scan's frame, the Hessian in this scan's).
+
+        Only horizontal directions are compared with each other. Comparing with the vertical one
+        (as before 2026-12-01) flagged every real scan: on the real D1R, tabletops, shelves and
+        floor points just above min_height make vertical ~20x stronger than forward, while
+        forward was measured exactly (3 / 6 cm shifts read 0.030 / 0.060 m) and forward/sideways
+        was 0.34. The truck then "stood still" while driving 1.8 m.
         """
         step = np.asarray(step, dtype=float).copy()
         values, vectors = np.linalg.eigh(np.asarray(hessian, dtype=float)[3:6, 3:6])
         vectors = np.asarray(rotation, dtype=float) @ vectors
         self.degenerate = False
-        if values[-1] > 0:
-            for value, v in zip(values, vectors.T):
-                if value < self.degenerate_ratio * values[-1] and abs(v[2]) < 0.7:  # horizontal
+        horizontal = [abs(v[2]) < 0.7 for v in vectors.T]
+        strongest = max((val for val, h in zip(values, horizontal) if h), default=0.0)
+        if strongest > 0:
+            for value, v, h in zip(values, vectors.T, horizontal):
+                if h and value < self.degenerate_ratio * strongest:
                     self.degenerate = True
                     step += (self.degenerate_decay * (predicted @ v) - step @ v) * v
         norm = np.linalg.norm(step)
