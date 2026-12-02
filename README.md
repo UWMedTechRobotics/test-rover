@@ -1,4 +1,21 @@
-# MTR LiDAR starter — ROS 2 Jazzy
+# test-rover
+
+Autonomous RC truck test platform: Seyond D1R LiDAR + BNO055 IMU, LiDAR odometry, Nav2
+(Smac Hybrid-A* + Regulated Pure Pursuit), a safety gate, and an MCP4728 DAC driving the remote.
+
+| | |
+|---|---|
+| **Run the real truck (Orange Pi 5 Plus, ROS 2 Humble)** | [`docs/ORANGE_PI.md`](docs/ORANGE_PI.md) |
+| What changed from `truck-sim` to make it drive | [`docs/CHANGES_FROM_TRUCK_SIM.md`](docs/CHANGES_FROM_TRUCK_SIM.md) |
+| Open work, safety first | [`IMPROVEMENTS.md`](IMPROVEMENTS.md) |
+| Standalone hardware scripts (the hardware reference) | [`truck_scripts/`](truck_scripts/) |
+| Simulation (Gazebo, ROS 2 Jazzy) | [`nav2_ws/README_truck.md`](nav2_ws/README_truck.md), [`TRUCK_PROGRESS.md`](TRUCK_PROGRESS.md) |
+
+The rest of this README is the original LiDAR starter, below.
+
+---
+
+## MTR LiDAR starter — ROS 2 Jazzy
 
 Develop your own LiDAR processing with a real recording and the same input
 topic as the boat. No hardware, boat repository clone, or visualization tool
