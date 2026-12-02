@@ -10,16 +10,14 @@ control's sticks. Built to test autonomy (perception, planning, safety) on a sma
 
 ## How it works
 
-```
-LiDAR ─► floor fit + truck cut-out ─► LiDAR odometry ─┐
-IMU ───────────────────────────────────────────────► EKF ─► "where am I"
-                                                              │
-goal ─► planner (route, planning map) ─► controller (speed + steering, local map)
-                                                              │
-                          safety gate (armed? obstacle ahead? sensors fresh?) ◄── LiDAR
-                                                              │
-                              motor driver ─► DAC ─► remote ─► truck
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/pipeline-dark.svg">
+  <img alt="How the truck drives: LiDAR and IMU give the position; the planner and controller turn a goal into speed and steering; the safety gate reads LiDAR obstacles directly and can stop the truck before the motor driver." src="docs/img/pipeline-light.svg" width="100%">
+</picture>
+
+*The planner and controller each keep a map of obstacles; the safety gate (red) skips the maps
+and checks the latest LiDAR points itself, so it can stop the truck even when a map is stale.
+Diagram source: [`docs/img/make_pipeline.py`](docs/img/make_pipeline.py).*
 
 - **No wheel encoders, no GPS:** the truck's position comes from matching LiDAR scans (GICP),
   fused with the IMU heading. Position is relative to where the truck started.
