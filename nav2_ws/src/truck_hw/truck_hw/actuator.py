@@ -122,6 +122,10 @@ class SpeedControl:
         # Optional: least effort while asked to move but not yet moving (static friction). The real
         # truck sat still for seconds on 16-18 % throttle with the integral building slowly.
         self.breakaway = float(cfg.get('breakaway_effort', 0.0))
+        # Optional: while still standing, raise that floor by this much per second (up to the cap).
+        # A fixed floor was too little in tight turns (wheels at lock) and the integral too slow:
+        # Nav2 asked 0.1 m/s, the truck never moved and Nav2 aborted after 15 s (2026-12-04).
+        self.breakaway_ramp = float(cfg.get('breakaway_ramp', 0.0))
         if not (0 < self.max_forward <= 1 and 0 < self.max_reverse <= 1):
             raise ValueError('speed_control.max_forward / max_reverse must be in (0, 1]')
         self.fault = ''
@@ -129,7 +133,7 @@ class SpeedControl:
 
     def reset(self):
         """Back to standstill. Does not clear a latched fault."""
-        self.integral, self.effort, self.stalled = 0.0, 0.0, 0.0
+        self.integral, self.effort, self.stalled, self.standing = 0.0, 0.0, 0.0, 0.0
 
     def clear_fault(self):
         self.fault = ''
@@ -154,7 +158,11 @@ class SpeedControl:
                                   self.integral_limit)
         wanted = clamp(raw, 0.0, cap)
         if self.breakaway > 0 and abs(measured) < self.stall_speed:
-            wanted = max(wanted, min(self.breakaway, cap))
+            if driving:
+                self.standing += dt
+            wanted = max(wanted, min(self.breakaway + self.breakaway_ramp * self.standing, cap))
+        else:
+            self.standing = 0.0
         magnitude = min(wanted, abs(self.effort) + self.rise_rate * dt)
         if driving:
             # Pushing as hard as it ever will: at the cap, or the integral cannot grow further.

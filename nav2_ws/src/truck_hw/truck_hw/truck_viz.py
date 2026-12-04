@@ -212,7 +212,7 @@ def main():
     from truck_sim.config_tools import keep_mask, rotation_from_rpy
 
     from .ground_filter import LABELS
-    from .mission import Mission
+    from .mission import Mission, explain_no_path
     from .stack import StackControl
 
     rclpy.init()
@@ -372,7 +372,21 @@ def main():
 
     # ---------- mission control ----------
     link = RosLink(node)
-    mission = Mission(link, drive_networks=drive_networks)
+    turn_r = float(p('turning_radius', 0.58))
+
+    def cost_at(x, y):
+        msg = grid['msg']
+        if msg is None:
+            return None
+        info = msg.info
+        i = int(math.floor((x - info.origin.position.x) / info.resolution))
+        j = int(math.floor((y - info.origin.position.y) / info.resolution))
+        if not (0 <= i < info.width and 0 <= j < info.height):
+            return None
+        return int(grid['data'][j * info.width + i])
+
+    mission = Mission(link, drive_networks=drive_networks, plan_range=float(p('plan_range', 0.0)),
+                      explain=lambda goal, pose: explain_no_path(cost_at, goal, pose, turn_r))
     stack = StackControl()
     was = {'up': False}
 
@@ -402,7 +416,8 @@ def main():
         pose = st['pose'] if fresh('ekf', 1.0) else None
         gate = st['gate'] if fresh('gate', 1.2) else None
         mission.tick(time.monotonic(), pose, gate, up, simulated(),
-                     dry_run=(st['driver'] or {}).get('backend') == 'mock')
+                     dry_run=(st['driver'] or {}).get('backend') == 'mock',
+                     driver=st['driver'] if fresh('driver', 1.0) else None)
         if mission.phase != 'driving':  # Nav2's last path / arc stay published: not live any more
             st['path'], st['arc'], st['lookahead'] = [], [], None
 

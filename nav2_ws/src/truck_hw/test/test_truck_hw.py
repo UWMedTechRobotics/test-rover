@@ -672,3 +672,131 @@ def test_mission_no_path_and_simulated_lidar_refusals():
 def test_device_name():
     from truck_hw.truck_viz import device_name
     assert device_name('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)', '10.42.0.23') == 'iPhone · .23'
+
+
+def _pi_speed_control():
+    here = os.path.dirname(__file__)
+    with open(os.path.join(here, '..', 'config', 'truck_hw_pi.yaml')) as f:
+        return yaml.safe_load(f)['speed_control']
+
+
+def test_breakaway_ramps_to_the_cap_while_standing_then_stall_still_latches():
+    """2026-12-04: a 0.1 m/s request from standstill never moved the truck (fixed floor too low,
+    integral too slow). Standing, the floor now ramps to the cap; the stall latch still protects."""
+    sc = _pi_speed_control()
+    ctl = SpeedControl(sc)
+    dt, t, efforts = 0.02, 0.0, []
+    while not ctl.fault and t < 10.0:
+        efforts.append(ctl.step(0.1, 0.0, dt))
+        t += dt
+    assert max(efforts) == pytest.approx(sc['max_forward'])          # reached the cap...
+    reach = (sc['max_forward'] - sc['breakaway_effort']) / sc['breakaway_ramp']
+    assert ctl.fault == 'stalled' and t == pytest.approx(reach + sc['stall_time'], abs=0.3)
+    assert t < 15.0 - 5.0                                               # ...well before Nav2 gives up
+    # rolling: the ramp is gone, effort falls back to the PI value
+    ctl = SpeedControl(sc)
+    for _ in range(100):
+        ctl.step(0.1, 0.0, dt)
+    for _ in range(50):
+        e = ctl.step(0.1, 0.12, dt)
+    assert e < sc['breakaway_effort']
+
+
+def test_pi_speed_limits_stay_below_overspeed():
+    """0.4 m/s top speed: throttle cap below the 25 % (effort 0.134) that reached 0.47 m/s."""
+    sc = _pi_speed_control()
+    assert sc['max_forward'] < 0.134 and sc['overspeed'] <= 0.5
+
+
+def test_real_controller_overrides():
+    from truck_hw.config import with_controller
+    from truck_sim.config_tools import load_config
+    here = os.path.dirname(__file__)
+    cfg = load_config(os.path.join(here, '..', 'config', 'truck_real.yaml'), full_res=True)
+    with open(os.path.join(here, '..', '..', 'truck_sim', 'config', 'nav2.yaml')) as f:
+        nav2 = yaml.safe_load(f)
+    with_controller(nav2, cfg['controller'])
+    ctl = nav2['controller_server']['ros__parameters']
+    for name in ('FollowPath', 'FollowPathReverse'):
+        assert ctl[name]['desired_linear_vel'] == 0.4
+        assert ctl[name]['regulated_linear_scaling_min_speed'] == 0.15
+    with pytest.raises(KeyError):
+        with_controller(nav2, {'no_such_param': 1})
+
+
+def test_mission_driver_fault_ends_the_goal_at_once():
+    import time
+    from truck_hw.mission import Mission
+    ros = FakeRos()
+    m = Mission(ros)
+    drive_to_preview(m)
+    m.command('go', {}, 'me', 'iPhone', HOT)
+    now = time.monotonic()
+    m.tick(now, POSE, {'armed': True}, True)
+    m.holder['beat'] = now + 10
+    m.tick(now + 0.1, POSE, {'armed': True}, True, driver={'reason': 'stalled'})
+    assert m.phase == 'result' and 'stalled' in m.result['detail'] and ros.arms[-1] is False
+
+
+def test_real_global_costmap_rolls_with_the_truck():
+    from truck_hw.config import with_rolling_global
+    from truck_sim.config_tools import load_config
+    here = os.path.dirname(__file__)
+    cfg = load_config(os.path.join(here, '..', 'config', 'truck_real.yaml'), full_res=True)
+    with open(os.path.join(here, '..', '..', 'truck_sim', 'config', 'nav2.yaml')) as f:
+        nav2 = yaml.safe_load(f)
+    with_rolling_global(nav2, cfg['costmap']['global_rolling_size'])
+    g = nav2['global_costmap']['global_costmap']['ros__parameters']
+    assert g['rolling_window'] is True and g['width'] == g['height'] == 16
+    assert 'static_layer' not in g['plugins'] and 'static_layer' not in g
+    assert g['track_unknown_space'] is False      # unseen space plannable (planner allow_unknown false)
+
+
+def test_mission_refuses_goals_beyond_the_planning_window_at_once():
+    from truck_hw.mission import Mission
+    ros = FakeRos()
+    m = Mission(ros, plan_range=7.5)
+    m.command('preview', {'x': 9.0, 'y': 0.5}, 'me', 'iPhone', HOT)
+    m.tick(0.0, POSE, {'armed': False}, True)
+    assert m.phase == 'idle' and ros.cleared == 0 and 'within 7.5 m' in m.notice
+    drive_to_preview(m, 1.0)                       # 2 m ahead is fine
+
+
+def test_mission_explains_why_there_is_no_path():
+    from truck_hw.mission import Mission
+    m = Mission(FakeRos(path=()), explain=lambda goal, pose: f"blocked at {goal['x']:.0f}")
+    m.command('preview', {'x': 2.0, 'y': 0.0}, 'me', 'iPhone', HOT)
+    m.tick(0.0, POSE, {'armed': False}, True)
+    m.tick(2.0, POSE, {'armed': False}, True)
+    assert m.phase == 'idle' and m.notice == 'blocked at 2'
+    m2 = Mission(FakeRos(path=()), explain=lambda *_: 1 / 0)   # a broken explainer never breaks it
+    m2.command('preview', {'x': 2.0, 'y': 0.0}, 'me', 'iPhone', HOT)
+    m2.tick(0.0, POSE, {'armed': False}, True)
+    m2.tick(2.0, POSE, {'armed': False}, True)
+    assert m2.notice == 'No path to that point'
+
+
+def test_explain_no_path_names_the_cause():
+    from truck_hw.mission import explain_no_path
+    obstacles = {}                                 # (round x*10, round y*10) -> cost
+
+    def cost_at(x, y):
+        if abs(x) > 8 or abs(y) > 8:
+            return None
+        return obstacles.get((round(x * 10), round(y * 10)), 0)
+
+    why = lambda gx, gy: explain_no_path(cost_at, {'x': gx, 'y': gy}, POSE, 0.58)  # noqa: E731
+    assert 'outside' in why(9.0, 0.0)
+    obstacles[(20, 0)] = 100
+    assert 'on an obstacle' in why(2.0, 0.0)
+    obstacles[(20, 0)] = 99
+    assert "wouldn't fit" in why(2.0, 0.0)
+    obstacles[(0, 0)] = 99
+    assert 'touching an obstacle' in why(3.0, 0.0)
+    obstacles.clear()
+    assert 'Too tight' in why(0.3, 0.5)            # beside the truck, inside the left circle
+    assert 'Too tight' not in why(-1.0, 0.0)       # straight behind is outside both circles
+    obstacles[(15, 0)] = 100
+    assert 'in the way' in why(3.0, 0.0)
+    obstacles.clear()
+    assert 'No route' in why(3.0, 2.0)

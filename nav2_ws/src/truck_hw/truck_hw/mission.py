@@ -22,6 +22,14 @@ import threading
 import time
 from collections import deque
 
+# Driver latches (pot_driver / actuator.SpeedControl) that hold neutral until a disarm: the gate
+# stays armed and Nav2 would wait 15 s for progress, so the goal ends at once, saying why.
+DRIVER_FAULTS = {
+    'stalled': 'The driver stalled: full allowed throttle and the truck did not move',
+    'overspeed': 'The driver cut the throttle: measured speed above the overspeed limit',
+    'DAC write failed': 'The DAC could not be written',
+}
+
 OUTCOME_TEXT = {
     'arrived': 'Arrived', 'aborted': 'Nav2 gave up', 'stopped': 'Stopped', 'timeout': 'Time limit',
     'rejected': 'Goal rejected', 'canceled': 'Canceled', 'arm_failed': 'Could not arm',
@@ -36,10 +44,49 @@ def on_network(ip, networks):
     return any(addr in ipaddress.ip_network(n, strict=False) for n in networks)
 
 
+LETHAL, INSCRIBED = 100, 99   # nav2 OccupancyGrid: on an obstacle / the footprint would touch one
+
+
+def explain_no_path(cost_at, goal, pose, turning_radius, step=0.05):
+    """Why the planner found no path, in words, from the global costmap.
+
+    cost_at(x, y): the cell's cost (0-100) in the map frame, or None outside the costmap.
+    Checks the likely causes in order; the last message is the honest catch-all.
+    """
+    gx, gy, x, y = goal['x'], goal['y'], pose['x'], pose['y']
+    here, there = cost_at(x, y), cost_at(gx, gy)
+    if there is None:
+        return "That point is outside the area the rover has mapped around itself"
+    if there >= LETHAL:
+        return 'That point is on an obstacle'
+    if there >= INSCRIBED:
+        return "That point is too close to an obstacle: the truck wouldn't fit there"
+    if here is not None and here >= INSCRIBED:
+        return ('The rover thinks it is touching an obstacle, so it cannot start a path. '
+                'Move what is near it, or wait a second for the LiDAR to clear it')
+    # inside a full-lock turning circle: forward-only, the truck must loop out and back round
+    c, s, R = math.cos(pose['yaw']), math.sin(pose['yaw']), float(turning_radius)
+    ahead, left = (gx - x) * c + (gy - y) * s, -(gx - x) * s + (gy - y) * c
+    if R > 0 and min(math.hypot(ahead, left - R), math.hypot(ahead, left + R)) < R:
+        return (f'Too tight a turn: the truck turns no tighter than {R:.2f} m, so it would have to '
+                'loop around to reach that point, and there is no room. Pick a point further out')
+    d = math.hypot(gx - x, gy - y)
+    n = max(1, int(d / step))
+    if any((cost_at(x + (gx - x) * i / n, y + (gy - y) * i / n) or 0) >= INSCRIBED for i in range(1, n)):
+        return ('Obstacles are in the way, and the truck cannot turn tightly enough '
+                f'({R:.2f} m) to get round them. Try a point with more room')
+    return (f'No route the truck can turn through ({R:.2f} m turns). '
+            'Try a point with more room around it')
+
+
 class Mission:
     def __init__(self, ros, drive_networks=('10.42.0.0/24',), deadman_s=0.6, look_s=1.5,
-                 time_limit_s=120.0, trail_step=0.05):
+                 time_limit_s=120.0, trail_step=0.05, plan_range=0.0, explain=None):
+        """plan_range: half-size (m) of the square around the truck the planner can reach (rolling
+        global costmap, map-frame axes); 0 = no check. explain(goal, pose): why a plan failed, in
+        words, or None for the generic message."""
         self.ros = ros
+        self.plan_range, self.explain = float(plan_range), explain
         self.networks = list(drive_networks)
         self.deadman_s, self.look_s, self.time_limit_s = deadman_s, look_s, time_limit_s
         self.trail_step = trail_step
@@ -90,7 +137,7 @@ class Mission:
             return {
                 'phase': self.phase, 'goal': self.goal, 'preview': self.preview,
                 'result': self.result, 'home': self.home,
-                'notice': self.notice if time.monotonic() - self.notice_at < 4.0 else None,
+                'notice': self.notice if time.monotonic() - self.notice_at < self._notice_s() else None,
                 'trail': self.trail[-2000:], 'past': self.past[-50:],
                 'elapsed': (round(time.monotonic() - self.started, 1)
                             if self.started and self.phase == 'driving' else None),
@@ -108,8 +155,9 @@ class Mission:
             self.home, self.trail, self.past = [0.0, 0.0], [], []
             self._reset_goal('idle')
 
-    def tick(self, now, pose, gate, stack_up, simulated=False, dry_run=False):
-        """Run queued commands and watch the drive. gate: latest /nav/safety_status dict when fresh."""
+    def tick(self, now, pose, gate, stack_up, simulated=False, dry_run=False, driver=None):
+        """Run queued commands and watch the drive. gate / driver: latest /nav/safety_status and
+        /truck_hw/status dicts when fresh, else None."""
         with self.lock:
             self.pose = pose
             if pose and (not self.trail or math.hypot(pose['x'] - self.trail[-1][0],
@@ -131,6 +179,8 @@ class Mission:
                 elif (self.phase == 'driving' and gate is not None and not gate.get('armed')
                       and self.armed_at is not None and now - self.armed_at > 1.0):
                     self._finish('stopped', 'Safety gate: ' + str(gate.get('reason') or 'disarmed'))
+                elif self.phase == 'driving' and driver and driver.get('reason') in DRIVER_FAULTS:
+                    self._finish('stopped', DRIVER_FAULTS[driver['reason']])
                 elif self.phase == 'driving' and now - self.started > self.time_limit_s:
                     self._finish('timeout', f'No arrival within {self.time_limit_s:.0f} s')
             if self.phase in ('planning', 'preview') and not stack_up:
@@ -169,6 +219,14 @@ class Mission:
             if x is None:
                 self.notice, self.notice_at = 'Bad goal', time.monotonic()
                 return
+            r = self.plan_range
+            if r and max(abs(x - pose['x']), abs(y - pose['y'])) > r:
+                far = math.hypot(x - pose['x'], y - pose['y'])
+                what = 'The start is' if args.get('home') else 'That point is'
+                self.notice = (f'{what} {far:.1f} m away: the rover plans within {r:.1f} m of itself. '
+                               'Set a goal on the way first.')
+                self.notice_at = time.monotonic()
+                return
             self._reset_goal('planning')
             self.seq += 1
             self.goal = {'x': round(x, 3), 'y': round(y, 3),
@@ -187,6 +245,9 @@ class Mission:
             self.holder = {'client': client, 'name': name, 'beat': now}
             seq = self.seq
             self.ros.arm(True, lambda ok, msg: self._on_armed(seq, ok, msg))
+
+    def _notice_s(self):
+        return 4.0 + len(self.notice or '') / 25    # long explanations stay up long enough to read
 
     def _goal_point(self, args, pose):
         try:
@@ -209,8 +270,14 @@ class Mission:
             if path:
                 self.phase, self.preview = 'preview', path
             else:
+                why = None
+                if self.explain and self.goal and self.pose:
+                    try:
+                        why = self.explain(dict(self.goal), dict(self.pose))
+                    except Exception:   # an explanation must never break the mission
+                        why = None
                 self._reset_goal('idle')
-                self.notice, self.notice_at = 'No path to that point', time.monotonic()
+                self.notice, self.notice_at = why or 'No path to that point', time.monotonic()
 
     def _on_armed(self, seq, ok, msg):
         with self.lock:

@@ -134,6 +134,11 @@ spawn:
   yaw_deg: 0.0
 
 costmap:                     # real truck only (real.launch.py); the simulation keeps nav2.yaml's 0.04
+  # Plan in a 16 x 16 m window that moves with the truck (map-frame axes, truck in the middle),
+  # not in the fixed planning_area.yaml box: that box (8 x 5 m around the start, walled) refused
+  # 12 of 17 goals as "out of costmap" (2026-12-04). No geofence now: any tap within 8 m (less a
+  # small margin) is plannable; further goals need a goal on the way first. Remove for the box.
+  global_rolling_size: 16
   # Returns lower than this above the ground are floor, not obstacles. The D1R's floor scatters
   # ~1.2 cm; at 0.04 m ~5 floor points/scan near the nose were marked and boxed the truck in.
   # 0.07 m: ~0.1 noise points/scan (measured 2026-12-01). Objects lower than 7 cm are NOT seen.
@@ -156,6 +161,14 @@ costmap:                     # real truck only (real.launch.py); the simulation 
   # Keep paths this far from obstacles (sim 0.45). The truck reaches at most 0.26 m from the rear
   # axle (front corners), so 0.32 leaves ~6 cm; the planner's cost_penalty still prefers more.
   inflation_radius: 0.32
+
+controller:                  # real truck only: overrides of nav2.yaml FollowPath / FollowPathReverse
+  # Cruise speed; the gate caps at the launch's max_speed (default 0.4 since 2026-12-04).
+  desired_linear_vel: 0.4
+  # Slowest Nav2 asks for on tight curves (sim 0.1). The full-lock radius (0.58 m) is right at the
+  # scaling radius (0.6 m), so every sharp turn asked 0.1 m/s: too little throttle to get the
+  # truck moving from standstill (2 of 6 goals never moved, 2026-12-04).
+  regulated_linear_scaling_min_speed: 0.15
 
 gate:                        # real truck only: overrides of nav2.yaml truck_cmd_gate
   # Keep this much clear ahead of the bumper (sim: 0.12). The real truck only COASTS at neutral
