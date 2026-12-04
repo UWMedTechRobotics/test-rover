@@ -11,10 +11,19 @@ Falls back to the calibrated plane when too little floor is visible or the fit d
 calibration by more than max_tilt_deg / max_offset (e.g. a ramp or a big object filling the view).
 Publishes one cloud per input cloud (possibly empty), same stamp and frame (lidar_link), so the
 gate's LiDAR freshness check keeps working.
+
+For the browser view (truck_viz) it also publishes, per scan, a small JSON status (fit used or
+fallen back, its tilt, points per class) and, only while someone subscribes, every point with the
+class this filter gave it (/lidar/classified, field `label`: see LABELS).
 """
+import json
 import math
 
 import numpy as np
+
+
+FLOOR, HIGH, NOISE, OBSTACLE = 0, 1, 2, 3
+LABELS = {FLOOR: 'floor', HIGH: 'high', NOISE: 'noise', OBSTACLE: 'obstacle'}
 
 
 def calibrated_plane(mount_xyz, mount_rpy):
@@ -60,14 +69,14 @@ def obstacles(xyz, plane, min_height, max_height):
     return xyz[(h > min_height) & (h < max_height)]
 
 
-def remove_isolated(xyz, cell=0.05, min_points=3):
-    """Drop points with fewer than `min_points` points (itself included) in the surrounding
+def isolated_mask(xyz, cell=0.05, min_points=3):
+    """True for points with at least `min_points` points (itself included) in the surrounding
     3 x 3 x 3 block of `cell`-sized voxels. Real objects are dense clusters; the D1R also returns
     ~10 lone points per scan above the floor (measured 2026-12-01), some in the truck's path,
     each enough for a "collision ahead" and a needless back-up.
     """
     if len(xyz) == 0:
-        return xyz
+        return np.zeros(0, dtype=bool)
     v = np.floor(xyz / cell).astype(np.int64) + (1 << 20)          # non-negative voxel indices
     enc = lambda a: (a[:, 0] << 42) | (a[:, 1] << 21) | a[:, 2]     # noqa: E731
     keys, inverse, counts = np.unique(enc(v), return_inverse=True, return_counts=True)
@@ -79,7 +88,34 @@ def remove_isolated(xyz, cell=0.05, min_points=3):
                 nb = enc(uniq + np.array([dx, dy, dz]))
                 i = np.clip(np.searchsorted(keys, nb), 0, len(keys) - 1)
                 total += np.where(keys[i] == nb, counts[i], 0)
-    return xyz[total[inverse.ravel()] >= min_points]
+    return total[inverse.ravel()] >= min_points
+
+
+def remove_isolated(xyz, cell=0.05, min_points=3):
+    """Drop isolated points (see isolated_mask)."""
+    return xyz[isolated_mask(xyz, cell, min_points)]
+
+
+def classify(xyz, plane, min_height, max_height, min_cluster=3, passes=2):
+    """One label per point (FLOOR, HIGH, NOISE, OBSTACLE). xyz[labels == OBSTACLE] is exactly the
+    published obstacle cloud: in the height band, and kept by `passes` rounds of isolated-point
+    removal (a 2nd pass removes noise points that only had other noise points as neighbours:
+    live scans, 134 -> 6 (1 pass) -> 2 (2 passes) small clumps, 95 % of points kept)."""
+    h = height_above(xyz, plane)
+    labels = np.full(len(xyz), FLOOR, dtype=np.uint8)
+    labels[h >= max_height] = HIGH
+    keep = np.nonzero((h > min_height) & (h < max_height))[0]
+    labels[keep] = NOISE
+    for _ in range(passes if min_cluster > 1 else 0):
+        keep = keep[isolated_mask(xyz[keep], 0.05, min_cluster)]
+    labels[keep] = OBSTACLE
+    return labels
+
+
+def tilt_deg(plane, guess):
+    """Fitted floor vs the calibrated one: (pitch, roll) difference in degrees."""
+    return (round(math.degrees(math.atan(plane[0]) - math.atan(guess[0])), 2),
+            round(math.degrees(math.atan(plane[1]) - math.atan(guess[1])), 2))
 
 
 def main():
@@ -87,8 +123,9 @@ def main():
     from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
-    from sensor_msgs.msg import PointCloud2
+    from sensor_msgs.msg import PointCloud2, PointField
     from sensor_msgs_py import point_cloud2
+    from std_msgs.msg import String
 
     rclpy.init()
     node = Node('ground_filter')
@@ -100,6 +137,10 @@ def main():
     cluster_passes = int(p('cluster_passes', 2))
     pub = node.create_publisher(PointCloud2, p('output_topic', '/lidar/obstacles'),
                                 qos_profile_sensor_data)
+    labelled = node.create_publisher(PointCloud2, '/lidar/classified', qos_profile_sensor_data)
+    status = node.create_publisher(String, '/lidar/ground_status', 10)
+    fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1)
+              for i, n in enumerate(('x', 'y', 'z', 'label'))]
     stats = {'fallback': 0, 'n': 0}
 
     def on_cloud(msg):
@@ -107,18 +148,26 @@ def main():
         xyz = np.column_stack([raw['x'], raw['y'], raw['z']]).astype(np.float64)
         plane, n = fit_floor(xyz, guess)
         stats['n'] += 1
-        if n < 300 or not plausible(plane, guess, max_tilt, max_offset):
+        fitted = n >= 300 and plausible(plane, guess, max_tilt, max_offset)
+        tilt = tilt_deg(plane, guess)
+        if not fitted:
             plane = guess
             stats['fallback'] += 1
             node.get_logger().warn(f'Floor fit not used ({n} floor points): calibrated plane '
                                    f'({stats["fallback"]}/{stats["n"]} scans)', throttle_duration_sec=5.0)
-        out = obstacles(xyz, plane, min_h, max_h)
-        for _ in range(cluster_passes if min_cluster > 1 else 0):
-            # a 2nd pass removes noise points that only had other noise points as neighbours:
-            # live scans, 134 -> 6 (1 pass) -> 2 (2 passes) small clumps, 95 % of points kept
-            out = remove_isolated(out, 0.05, min_cluster)
-        out = out.astype(np.float32)
+        labels = classify(xyz, plane, min_h, max_h, min_cluster, cluster_passes)
+        out = xyz[labels == OBSTACLE].astype(np.float32)
         pub.publish(point_cloud2.create_cloud_xyz32(msg.header, out))
+        counts = np.bincount(labels, minlength=len(LABELS))
+        status.publish(String(data=json.dumps(dict(
+            fitted=bool(fitted), floor_points=int(n), tilt_deg=tilt,
+            offset_cm=round(float(plane[2] - guess[2]) * 100, 1) if fitted else 0.0,
+            min_height=min_h, max_height=max_h,
+            counts={LABELS[k]: int(c) for k, c in enumerate(counts)},
+            fallback=stats['fallback'], scans=stats['n']))))
+        if labelled.get_subscription_count():
+            pts = np.column_stack([xyz, labels]).astype(np.float32)
+            labelled.publish(point_cloud2.create_cloud(msg.header, fields, pts))
 
     node.create_subscription(PointCloud2, p('input_topic', '/lidar/points'), on_cloud,
                              qos_profile_sensor_data)

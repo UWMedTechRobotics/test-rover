@@ -64,6 +64,7 @@ class PotDriver(Node):
         self.armed, self.gate_wall = False, -math.inf
         self.driving, self.last, self.dac_errors = False, time.monotonic(), 0
         self.dac = open_dac(cfg['dac'], bool(cfg.get('calibrated')))
+        self.backend = str(cfg['dac']['backend'])
         self.heartbeat = Heartbeat(self.safety['heartbeat_chip'], self.safety['heartbeat_line'])
         self.write_neutral()
         self.status = self.create_publisher(String, '/truck_hw/status', 10)
@@ -129,7 +130,8 @@ class PotDriver(Node):
         self.status.publish(String(data=json.dumps(dict(
             reason=reason or 'driving', target=round(v, 3), measured=round(self.measured, 3),
             effort=round(effort, 3), steering=round(steering, 4), throttle=round(throttle, 4),
-            integral=round(self.speed.integral, 3), dac_errors=self.dac_errors))))
+            integral=round(self.speed.integral, 3), dac_errors=self.dac_errors,
+            backend=self.backend))))
 
 
 def main():

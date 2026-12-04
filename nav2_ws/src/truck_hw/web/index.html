@@ -1,202 +1,688 @@
 <!DOCTYPE html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Truck View</title>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0b0d">
+<title>Rover</title>
 <style>
-  :root{--bg:#0b0d10;--panel:rgba(20,24,29,.85);--text:#e8ecf1;--dim:#8a94a3;--ok:#2ecc71;--bad:#ff4d4f}
-  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;overflow:hidden}
-  canvas{display:block}
-  #hud{position:fixed;top:0;left:0;right:0;display:flex;gap:14px;align-items:center;flex-wrap:wrap;
-       padding:10px 16px;background:linear-gradient(rgba(11,13,16,.95),rgba(11,13,16,0));z-index:2}
-  .pill{padding:4px 12px;border-radius:999px;font-weight:600;font-size:14px;background:var(--panel)}
-  .big{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
-  .unit{font-size:13px;color:var(--dim);margin-left:4px}
-  .kv{font-size:13px;color:var(--dim)} .kv b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
-  #ctl{position:fixed;right:16px;bottom:16px;display:flex;gap:8px;z-index:2}
-  button{background:var(--panel);color:var(--text);border:1px solid #2a313a;border-radius:8px;padding:8px 12px;font-size:14px;cursor:pointer}
-  button.on{border-color:#3aa0ff;color:#3aa0ff}
-  #legend{position:fixed;left:16px;bottom:16px;font-size:12px;color:var(--dim);z-index:2;line-height:1.7;
-          background:var(--panel);padding:8px 10px;border-radius:8px}
-  .sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
-  #stale{position:fixed;left:0;right:0;top:45%;text-align:center;font-size:20px;color:var(--bad);display:none;z-index:3}
-  @media (max-width:600px){#legend{display:none}.big{font-size:26px}}
+:root{
+  --bg:#0a0b0d; --glass:rgba(17,19,23,.74); --glass-2:rgba(255,255,255,.055); --hair:rgba(255,255,255,.075);
+  --t1:#edeff2; --t2:#9aa1ad; --t3:#5e6672;
+  --accent:#5aa9ff; --accent-ink:#06121f; --go:#3ad29f; --warn:#f2b544; --stop:#ff5a5f;
+  --c-obstacle:#f4f6f8; --c-noise:#ff4f97; --c-floor:#3d6390; --c-high:#8f80e6; --c-self:#f2b544;
+  --r-sheet:20px; --r-btn:12px; --ease:cubic-bezier(.2,.7,.2,1);
+  --font:"Inter var","Inter",ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--t1);font:14px/1.45 var(--font);
+  -webkit-font-smoothing:antialiased;overflow:hidden;letter-spacing:-.005em}
+canvas{display:block;outline:none}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;padding:0}
+button:disabled{cursor:default}
+.num{font-variant-numeric:tabular-nums}
+.glass{background:var(--glass);border:1px solid var(--hair);backdrop-filter:blur(18px) saturate(140%);
+  -webkit-backdrop-filter:blur(18px) saturate(140%)}
+[hidden]{display:none!important}
+
+/* ---------- top bar ---------- */
+#top{position:fixed;left:16px;right:16px;top:max(14px,env(safe-area-inset-top));display:flex;align-items:center;gap:14px;z-index:5;pointer-events:none}
+#top>*{pointer-events:auto}
+#mark{font-weight:650;font-size:15px;letter-spacing:-.02em;display:flex;align-items:center;gap:8px}
+#mark i{width:7px;height:7px;border-radius:50%;background:var(--t1);opacity:.9}
+#views{position:relative;display:flex;padding:3px;border-radius:12px}
+#views button{position:relative;z-index:1;padding:6px 13px;font-size:13px;font-weight:550;color:var(--t2);transition:color .2s}
+#views button.on{color:var(--t1)}
+#views .pill{position:absolute;top:3px;bottom:3px;border-radius:9px;background:rgba(255,255,255,.09);transition:left .25s var(--ease),width .25s var(--ease)}
+#simchip{margin:0 auto;padding:6px 12px 6px 10px;border-radius:999px;font-size:12px;font-weight:600;color:var(--warn);
+  background:rgba(242,181,68,.12);border:1px solid rgba(242,181,68,.28);display:flex;align-items:center;gap:8px}
+#simchip i{width:6px;height:6px;border-radius:50%;background:var(--warn)}
+#simchip span{color:rgba(242,181,68,.7);font-weight:500}
+#statusBtn{margin-left:auto;display:flex;align-items:center;gap:9px;padding:7px 13px 7px 11px;border-radius:12px;font-size:13px;font-weight:550}
+#simchip:not([hidden])+#statusBtn{margin-left:0}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--t3);flex:none}
+.dot.ok{background:var(--go)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--stop)}
+#simframe{position:fixed;inset:0;box-shadow:inset 0 0 0 2px rgba(242,181,68,.55);pointer-events:none;z-index:4}
+
+/* ---------- systems popover ---------- */
+#sys{position:fixed;right:16px;top:calc(max(14px,env(safe-area-inset-top)) + 46px);width:320px;border-radius:16px;z-index:6;
+  padding:8px 0;transform-origin:top right;transition:opacity .18s var(--ease),transform .18s var(--ease)}
+#sys.closed{opacity:0;transform:translateY(-4px) scale(.98);pointer-events:none}
+#sys h4{margin:12px 18px 4px;font-size:10.5px;font-weight:600;letter-spacing:.11em;text-transform:uppercase;color:var(--t3)}
+.row{display:grid;grid-template-columns:7px 1fr auto;align-items:center;gap:11px;padding:6px 18px;font-size:13px}
+.row .v{color:var(--t2);font-size:12.5px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px}
+
+/* ---------- the sheet ---------- */
+#sheet{position:fixed;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);
+  width:min(440px,calc(100vw - 24px));border-radius:var(--r-sheet);padding:18px 20px 18px;z-index:5;
+  box-shadow:0 20px 60px rgba(0,0,0,.45)}
+#sheet .in{animation:rise .22s var(--ease)}
+@keyframes rise{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+.eyebrow{font-size:10.5px;font-weight:600;letter-spacing:.11em;text-transform:uppercase;color:var(--t3);display:flex;align-items:center;gap:8px}
+.eyebrow .tag{letter-spacing:.06em;color:var(--warn);background:rgba(242,181,68,.12);padding:2px 7px;border-radius:6px}
+.title{font-size:19px;font-weight:620;letter-spacing:-.02em;margin-top:5px}
+.sub{color:var(--t2);font-size:13px;margin-top:3px}
+.err{color:var(--stop);font-size:12.5px;margin-top:8px}
+.actions{display:flex;gap:8px;margin-top:16px}
+.actions .grow{flex:1}
+.btn{height:40px;padding:0 16px;border-radius:var(--r-btn);background:var(--glass-2);border:1px solid var(--hair);font-size:13.5px;font-weight:560;
+  transition:background .15s,transform .1s,opacity .15s;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.btn:hover:not(:disabled){background:rgba(255,255,255,.09)}
+.btn:active:not(:disabled){transform:scale(.98)}
+.btn:disabled{opacity:.38}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border-color:transparent}
+.btn.primary:hover:not(:disabled){background:#74b7ff}
+.btn.stop{background:var(--stop);color:#fff;border-color:transparent;height:52px;font-size:15px;font-weight:650;letter-spacing:.02em;width:100%}
+.btn.stop:hover{background:#ff6f73}
+.btn.icon{width:40px;padding:0}
+.metrics{display:flex;gap:26px;margin-top:12px}
+.metric b{display:block;font-size:26px;font-weight:620;letter-spacing:-.03em;line-height:1.1}
+.metric b small{font-size:13px;font-weight:500;color:var(--t2);margin-left:3px;letter-spacing:0}
+.metric span{font-size:11.5px;color:var(--t3)}
+.metrics.small b{font-size:17px}
+.bar{height:2px;border-radius:2px;background:rgba(255,255,255,.07);overflow:hidden;margin-top:16px}
+.bar i{display:block;height:100%;width:35%;background:var(--accent);border-radius:2px;animation:slide 1.3s var(--ease) infinite}
+@keyframes slide{from{transform:translateX(-100%)}to{transform:translateX(290%)}}
+.menu{position:absolute;right:20px;bottom:64px;border-radius:14px;padding:6px;min-width:200px}
+.menu button{display:block;width:100%;text-align:left;padding:9px 12px;border-radius:9px;font-size:13px}
+.menu button:hover{background:rgba(255,255,255,.07)}
+.menu button.danger{color:var(--stop)}
+
+/* ---------- legends ---------- */
+#legend{position:fixed;left:16px;bottom:max(16px,env(safe-area-inset-bottom));z-index:4;width:236px;border-radius:16px;padding:8px}
+#legend .item{display:grid;grid-template-columns:8px 1fr auto;gap:11px;align-items:center;padding:6px 9px;border-radius:9px;font-size:12.5px}
+#legend .item .sw{width:8px;height:8px;border-radius:50%}
+#legend.cls .item{cursor:pointer;user-select:none;transition:opacity .15s,background .15s}
+#legend.cls .item:hover{background:rgba(255,255,255,.05)}
+#legend.cls .item.off{opacity:.32}
+#legend .n{color:var(--t2);font-size:12px}
+#legend .foot{border-top:1px solid var(--hair);margin:6px 4px 0;padding:9px 5px 3px;font-size:11.5px;color:var(--t3);line-height:1.5}
+#legend .foot b{color:var(--t2);font-weight:560}
+
+/* ---------- camera ---------- */
+#cam{position:fixed;right:16px;bottom:max(16px,env(safe-area-inset-bottom));z-index:4;display:flex;flex-direction:column;border-radius:14px;overflow:hidden}
+#cam button{width:40px;height:40px;display:grid;place-items:center;color:var(--t2)}
+#cam button:hover{color:var(--t1);background:rgba(255,255,255,.05)}
+#cam button.on{color:var(--accent)}
+#cam button+button{border-top:1px solid var(--hair)}
+#cam svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+
+/* ---------- dialog / toast ---------- */
+#scrim{position:fixed;inset:0;background:rgba(5,6,8,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);z-index:9;display:grid;place-items:center;
+  animation:fade .18s var(--ease)}
+@keyframes fade{from{opacity:0}}
+#dialog{width:min(420px,calc(100vw - 24px));border-radius:22px;padding:22px;animation:rise .22s var(--ease)}
+.choice{display:block;width:100%;text-align:left;border:1px solid var(--hair);border-radius:14px;padding:12px 14px;margin-top:8px;transition:border-color .15s,background .15s}
+.choice b{font-weight:600;font-size:13.5px}
+.choice span{display:block;color:var(--t2);font-size:12.5px;margin-top:1px}
+.choice.on{border-color:var(--accent);background:rgba(90,169,255,.07)}
+.choice:disabled{opacity:.4}
+.check{display:flex;gap:11px;align-items:flex-start;padding:7px 2px;font-size:13px;color:var(--t2);cursor:pointer;user-select:none}
+.check input{appearance:none;width:17px;height:17px;border-radius:5px;border:1.5px solid var(--t3);margin:1px 0 0;flex:none;display:grid;place-items:center;transition:all .15s}
+.check input:checked{background:var(--accent);border-color:var(--accent)}
+.check input:checked::after{content:"";width:8px;height:4px;border:2px solid var(--accent-ink);border-top:0;border-right:0;transform:rotate(-45deg) translate(1px,-1px)}
+.check:has(input:checked){color:var(--t1)}
+.label{font-size:10.5px;font-weight:600;letter-spacing:.11em;text-transform:uppercase;color:var(--t3);margin:18px 0 2px}
+#toast{position:fixed;left:50%;top:calc(max(14px,env(safe-area-inset-top)) + 52px);transform:translate(-50%,-6px);opacity:0;z-index:8;
+  padding:9px 15px;border-radius:12px;font-size:13px;transition:all .22s var(--ease);pointer-events:none;max-width:calc(100vw - 32px)}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+#offline{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);padding:14px 20px;border-radius:14px;z-index:7;text-align:center}
+#offline b{display:block;font-weight:600} #offline span{color:var(--t2);font-size:13px}
+
+@media (max-width:720px){
+  #top{gap:10px} #mark span{display:none} #simchip span{display:none}
+  #legend{display:none} #cam{bottom:auto;top:calc(max(14px,env(safe-area-inset-top)) + 52px)}
+  #sys{left:12px;right:12px;width:auto}
+  #statusBtn .txt{max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+}
 </style></head><body>
-<div id="hud">
-  <span id="gate" class="pill">connecting…</span>
-  <span><span id="speed" class="big">0.00</span><span class="unit">m/s</span></span>
-  <span class="kv">target <b id="target">–</b></span>
-  <span class="kv">throttle <b id="thr">–</b></span>
-  <span class="kv">steer <b id="steer">–</b></span>
-  <span class="kv">odometry <b id="track">–</b></span>
-  <span class="kv">nearest ahead <b id="near">–</b></span>
-  <span class="kv">to goal <b id="togo">–</b></span>
+
+<div id="top">
+  <div id="mark"><i></i><span>rover</span></div>
+  <div id="views" class="glass"><span class="pill"></span><button data-v="drive">Drive</button><button data-v="lidar">LiDAR</button></div>
+  <div id="simchip" hidden><i></i>Simulated LiDAR<span>· synthetic scene</span></div>
+  <button id="statusBtn" class="glass"><i class="dot"></i><span class="txt">Connecting</span></button>
 </div>
-<div id="stale">no data from the truck</div>
-<div id="legend">
-  <div><span class="sw" style="background:#ff4d4f"></span>blocked</div>
-  <div><span class="sw" style="background:#ff8a3d"></span>too close for the truck</div>
-  <div><span class="sw" style="background:rgba(245,166,35,.6)"></span>keep-away cost</div>
-  <div><span class="sw" style="background:#e8ecf1"></span>obstacles (LiDAR, true height)</div>
-  <div><span class="sw" style="background:#35506f"></span>floor (LiDAR)</div>
-  <div><span class="sw" style="background:#3aa0ff"></span>planned path</div>
-  <div><span class="sw" style="background:#c48bff"></span>collision check ahead</div>
+<div id="simframe" hidden></div>
+
+<div id="sys" class="glass closed">
+  <h4>Sensors</h4>
+  <div class="row" id="s-lidar"><i class="dot"></i><span>LiDAR</span><span class="v num"></span></div>
+  <div class="row" id="s-imu"><i class="dot"></i><span>IMU</span><span class="v num"></span></div>
+  <h4>Perception</h4>
+  <div class="row" id="s-ground"><i class="dot"></i><span>Floor filter</span><span class="v num"></span></div>
+  <div class="row" id="s-lidar_odom"><i class="dot"></i><span>LiDAR odometry</span><span class="v"></span></div>
+  <div class="row" id="s-ekf"><i class="dot"></i><span>Pose</span><span class="v num"></span></div>
+  <h4>Drive</h4>
+  <div class="row" id="s-stack"><i class="dot"></i><span>Drive stack</span><span class="v"></span></div>
+  <div class="row" id="s-gate"><i class="dot"></i><span>Safety gate</span><span class="v"></span></div>
+  <div class="row" id="s-driver"><i class="dot"></i><span>Driver · DAC</span><span class="v num"></span></div>
 </div>
-<div id="ctl"><button id="view">Top view</button><button id="zin">+</button><button id="zout">−</button></div>
+
+<div id="legend" class="glass"></div>
+
+<div id="cam" class="glass">
+  <button id="camView" title="Top view"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M12 8v8M8 12h8"/></svg></button>
+  <button id="zin" title="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 6v12M6 12h12"/></svg></button>
+  <button id="zout" title="Zoom out"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
+</div>
+
+<div id="sheet" class="glass"><div class="in"></div></div>
+<div id="toast" class="glass"></div>
+<div id="offline" class="glass" hidden><b>No connection to the rover</b><span>Retrying…</span></div>
+
 <script type="module">
 import * as THREE from '/three.module.min.js';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
-// ---------- scene: three.js Y is up; map (x, y) -> (x, -y) on the ground plane ----------
-const renderer = new THREE.WebGLRenderer({antialias:true});
+// ---------- identity: one id per tab (the drive is held by a tab, not a person) ----------
+const CLIENT=sessionStorage.getItem('client')||(()=>{const v=crypto.getRandomValues(new Uint32Array(4)).join('-'); sessionStorage.setItem('client',v); return v;})();
+const H={'X-Client':CLIENT};
+async function post(url,body){
+  try{const r=await fetch(url,{method:'POST',headers:{...H,'Content-Type':'application/json'},body:JSON.stringify(body)}); return await r.json();}
+  catch(e){return {ok:false,message:'No connection to the rover'};}
+}
+async function mission(action,args={}){const r=await post('/api/mission',{action,...args}); if(!r.ok) toast(r.message); return r;}
+
+// ---------- scene ----------
+const renderer=new THREE.WebGLRenderer({antialias:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio,2));
-document.body.appendChild(renderer.domElement);
-const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0b0d10);
-scene.fog = new THREE.Fog(0x0b0d10, 6, 14);
-const camera = new THREE.PerspectiveCamera(55, 1, 0.05, 60);
-scene.add(new THREE.HemisphereLight(0xcfd8e3, 0x0b0d10, 1.1));
-const sun = new THREE.DirectionalLight(0xffffff, 0.9); sun.position.set(3,6,2); scene.add(sun);
+document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x0a0b0d);
+scene.fog=new THREE.Fog(0x0a0b0d,7,16);
+const camera=new THREE.PerspectiveCamera(52,1,0.05,60);
+scene.add(new THREE.HemisphereLight(0xd6dde6,0x0a0b0d,1.05));
+const sun=new THREE.DirectionalLight(0xffffff,.85); sun.position.set(3,6,2); scene.add(sun);
 function resize(){renderer.setSize(innerWidth,innerHeight); camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix();}
 addEventListener('resize',resize); resize();
-const W = (x,y,z=0) => new THREE.Vector3(x, z, -y);
+const W=(x,y,z=0)=>new THREE.Vector3(x,z,-y);
+const grid=new THREE.GridHelper(30,30,0x1b2129,0x13171c); scene.add(grid);
 
-// ground grid that follows the truck (1 m squares)
-const grid = new THREE.GridHelper(30, 30, 0x1f2833, 0x161c23); scene.add(grid);
-
-// truck model (base_link = ground under the rear axle; outline set from the server)
-const truck = new THREE.Group(); scene.add(truck);
-const bodyMat = new THREE.MeshStandardMaterial({color:0xdfe5ec, roughness:.5, metalness:.2});
-const darkMat = new THREE.MeshStandardMaterial({color:0x22282f, roughness:.8});
+const truck=new THREE.Group(); scene.add(truck);
+const bodyMat=new THREE.MeshStandardMaterial({color:0xdfe4ea,roughness:.45,metalness:.15});
+const darkMat=new THREE.MeshStandardMaterial({color:0x1d2228,roughness:.85});
 let truckBuilt=false;
 function buildTruck([xmin,xmax,hw]){
   const L=xmax-xmin, Wd=2*hw;
-  const chassis=new THREE.Mesh(new THREE.BoxGeometry(L,0.07,Wd), bodyMat); chassis.position.set(xmin+L/2,0.06,0);
-  const cab=new THREE.Mesh(new THREE.BoxGeometry(L*0.32,0.08,Wd*0.9), bodyMat); cab.position.set(xmax-L*0.42,0.13,0);
-  const lidar=new THREE.Mesh(new THREE.BoxGeometry(0.045,0.037,0.092), darkMat); lidar.position.set(0.19,0.19,0);
+  const chassis=new THREE.Mesh(new THREE.BoxGeometry(L,0.07,Wd),bodyMat); chassis.position.set(xmin+L/2,0.06,0);
+  const cab=new THREE.Mesh(new THREE.BoxGeometry(L*0.32,0.08,Wd*0.9),bodyMat); cab.position.set(xmax-L*0.42,0.13,0);
+  const lidar=new THREE.Mesh(new THREE.BoxGeometry(0.045,0.037,0.092),darkMat); lidar.position.set(0.19,0.19,0);
   truck.add(chassis,cab,lidar);
   for(const [x,s] of [[0,1],[0,-1],[0.2,1],[0.2,-1]]){
-    const w=new THREE.Mesh(new THREE.CylinderGeometry(0.035,0.035,0.02,16), darkMat);
+    const w=new THREE.Mesh(new THREE.CylinderGeometry(0.035,0.035,0.02,20),darkMat);
     w.rotation.x=Math.PI/2; w.position.set(x,0.035,s*(hw-0.01)); truck.add(w);
   }
   truckBuilt=true;
 }
 
-// point clouds
-function cloud(color,size){
+const dotTex=(()=>{const c=document.createElement('canvas'); c.width=c.height=64; const g=c.getContext('2d');
+  const r=g.createRadialGradient(32,32,0,32,32,32); r.addColorStop(0,'#fff'); r.addColorStop(.55,'#fff'); r.addColorStop(1,'rgba(255,255,255,0)');
+  g.fillStyle=r; g.beginPath(); g.arc(32,32,32,0,Math.PI*2); g.fill(); return new THREE.CanvasTexture(c);})();
+function cloud(color,size,opacity=1){
   const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute([],3));
-  const pts=new THREE.Points(g,new THREE.PointsMaterial({color,size,sizeAttenuation:true}));
-  pts.frustumCulled = false; scene.add(pts); return pts;
+  const pts=new THREE.Points(g,new THREE.PointsMaterial({color,size,sizeAttenuation:true,map:dotTex,transparent:true,opacity,alphaTest:.05,depthWrite:false}));
+  pts.frustumCulled=false; scene.add(pts); return pts;
 }
-const floorPts=cloud(0x35506f,0.02), obstPts=cloud(0xe8ecf1,0.035);
 function setCloud(pts,list){
   const a=new Float32Array(list.length*3);
   list.forEach(([x,y,z],i)=>{a[3*i]=x; a[3*i+1]=Math.max(z,0.005); a[3*i+2]=-y;});
   pts.geometry.setAttribute('position',new THREE.BufferAttribute(a,3)); pts.geometry.computeBoundingSphere();
 }
 
-// costmap as instanced blocks: lethal = tall red, inscribed = low orange, cost = flat amber tile
+// drive layers
+const driveObjs=[];
+const floorPts=cloud(0x34506f,0.024,.9), obstPts=cloud(0xe8ecf1,0.04); driveObjs.push(floorPts,obstPts);
 const MAXC=6000, dummy=new THREE.Object3D();
-const costMesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),
-  new THREE.MeshStandardMaterial({transparent:true,opacity:.85,roughness:.7}), MAXC);
-costMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(costMesh);
-// The instances move every update; three.js computes the culling bounds once (around the map
-// origin) and then skipped the blocks whenever that point was off-screen (chase view). Draw always.
-costMesh.frustumCulled = false;
-const cRed=new THREE.Color(0xff4d4f), cOrange=new THREE.Color(0xff8a3d), cAmber=new THREE.Color(0xf5a623), cTmp=new THREE.Color();
+const costMesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({transparent:true,opacity:.85,roughness:.7}),MAXC);
+costMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); costMesh.frustumCulled=false; scene.add(costMesh); driveObjs.push(costMesh);
+const cRed=new THREE.Color(0xff5a5f), cOrange=new THREE.Color(0xff8a3d), cAmber=new THREE.Color(0xf2b544), cTmp=new THREE.Color();
 function setCost(cells,res){
   const n=Math.min(cells.length,MAXC);
   for(let i=0;i<n;i++){
-    const [x,y,v]=cells[i];
-    const h = v>=100?0.22 : v>=99?0.06 : 0.008;
-    dummy.position.set(x,h/2,-y); dummy.scale.set(res*0.96,h,res*0.96); dummy.updateMatrix();
-    costMesh.setMatrixAt(i,dummy.matrix);
-    if(v>=100) cTmp.copy(cRed); else if(v>=99) cTmp.copy(cOrange);
-    else cTmp.copy(cAmber).multiplyScalar(0.25+0.6*v/98);
+    const [x,y,v]=cells[i], h=v>=100?0.22:v>=99?0.06:0.008;
+    dummy.position.set(x,h/2,-y); dummy.scale.set(res*0.96,h,res*0.96); dummy.updateMatrix(); costMesh.setMatrixAt(i,dummy.matrix);
+    if(v>=100) cTmp.copy(cRed); else if(v>=99) cTmp.copy(cOrange); else cTmp.copy(cAmber).multiplyScalar(0.22+0.55*v/98);
     costMesh.setColorAt(i,cTmp);
   }
   costMesh.count=n; costMesh.instanceMatrix.needsUpdate=true; if(costMesh.instanceColor) costMesh.instanceColor.needsUpdate=true;
 }
 
-// ribbons on the floor (path, collision arc)
+// ribbons on the ground; dashed = a preview (nothing moves), solid = being driven
 function ribbon(color,opacity,y){
-  const m=new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({color,transparent:true,opacity,side:THREE.DoubleSide,depthWrite:false}));
-  m.position.y=y; m.frustumCulled = false; scene.add(m); return m;
+  const m=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshBasicMaterial({color,transparent:true,opacity,side:THREE.DoubleSide,depthWrite:false}));
+  m.position.y=y; m.frustumCulled=false; scene.add(m); return m;
 }
-const pathGlow=ribbon(0x3aa0ff,.18,0.012), pathLine=ribbon(0x3aa0ff,.95,0.014), arcBand=ribbon(0xc48bff,.35,0.01);
-function setRibbon(mesh,pts,width){
-  if(pts.length<2){mesh.visible=false;return;} mesh.visible=true;
-  const pos=[], idx=[];
-  for(let i=0;i<pts.length;i++){
-    const a=pts[Math.max(i-1,0)], b=pts[Math.min(i+1,pts.length-1)];
-    let dx=b[0]-a[0], dy=b[1]-a[1]; const l=Math.hypot(dx,dy)||1; dx/=l; dy/=l;
-    const nx=-dy*width/2, ny=dx*width/2, [x,y]=pts[i];
-    pos.push(x+nx,0,-(y+ny), x-nx,0,-(y-ny));
-    if(i) idx.push(2*i-2,2*i-1,2*i, 2*i-1,2*i+1,2*i);
+function ribbonGeom(pts,width,dash=null){
+  const pos=[], idx=[]; let base=0;
+  const segs=[];
+  if(!dash) segs.push(pts);
+  else{ // cut the path into dash pieces by length
+    let cur=[pts[0]], acc=0, on=true;
+    for(let i=1;i<pts.length;i++){
+      let [ax,ay]=pts[i-1]; const [bx,by]=pts[i]; let d=Math.hypot(bx-ax,by-ay);
+      while(d>1e-9){
+        const lim=(on?dash[0]:dash[1])-acc, step=Math.min(lim,d), t=step/d;
+        const nx=ax+(bx-ax)*t, ny=ay+(by-ay)*t;
+        if(on) cur.push([nx,ny]);
+        acc+=step; d-=step; ax=nx; ay=ny;
+        if(acc>=(on?dash[0]:dash[1])-1e-6){ if(on&&cur.length>1) segs.push(cur); on=!on; acc=0; cur=on?[[ax,ay]]:[]; }
+      }
+    }
+    if(on&&cur.length>1) segs.push(cur);
   }
-  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); g.setIndex(idx);
-  mesh.geometry.dispose(); mesh.geometry=g;
+  for(const s of segs){
+    for(let i=0;i<s.length;i++){
+      const a=s[Math.max(i-1,0)], b=s[Math.min(i+1,s.length-1)];
+      let dx=b[0]-a[0], dy=b[1]-a[1]; const l=Math.hypot(dx,dy)||1; dx/=l; dy/=l;
+      const nx=-dy*width/2, ny=dx*width/2, [x,y]=s[i];
+      pos.push(x+nx,0,-(y+ny), x-nx,0,-(y-ny));
+      if(i) idx.push(base+2*i-2,base+2*i-1,base+2*i, base+2*i-1,base+2*i+1,base+2*i);
+    }
+    base+=2*s.length;
+  }
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); g.setIndex(idx); return g;
 }
-const goalPin=new THREE.Mesh(new THREE.CylinderGeometry(0.03,0.03,0.4,12), new THREE.MeshStandardMaterial({color:0x3aa0ff,emissive:0x0d3a66}));
-const goalRing=new THREE.Mesh(new THREE.RingGeometry(0.12,0.16,32), new THREE.MeshBasicMaterial({color:0x3aa0ff,side:THREE.DoubleSide}));
-goalRing.rotation.x=-Math.PI/2; scene.add(goalPin,goalRing);
-const look=new THREE.Mesh(new THREE.SphereGeometry(0.035,16,8), new THREE.MeshBasicMaterial({color:0xffffff})); scene.add(look);
+function setRibbon(mesh,pts,width,dash){
+  if(!pts||pts.length<2){mesh.visible=false; return;}
+  mesh.geometry.dispose(); mesh.geometry=ribbonGeom(pts,width,dash); mesh.visible=true;
+}
+const ACC=0x5aa9ff;
+const pathGlow=ribbon(ACC,.16,0.012), pathLine=ribbon(ACC,.95,0.014), previewLine=ribbon(ACC,.9,0.014), arcBand=ribbon(0xb69cff,.28,0.01);
+driveObjs.push(arcBand);
+
+// goal marker: ring + thin pole; pulses while driving
+const goal=new THREE.Group(); scene.add(goal);
+const goalRing=new THREE.Mesh(new THREE.RingGeometry(0.13,0.155,48),new THREE.MeshBasicMaterial({color:ACC,side:THREE.DoubleSide,transparent:true}));
+goalRing.rotation.x=-Math.PI/2; goalRing.position.y=0.006;
+const goalPulse=new THREE.Mesh(new THREE.RingGeometry(0.15,0.16,48),new THREE.MeshBasicMaterial({color:ACC,side:THREE.DoubleSide,transparent:true,opacity:.5}));
+goalPulse.rotation.x=-Math.PI/2; goalPulse.position.y=0.005;
+const goalPole=new THREE.Mesh(new THREE.CylinderGeometry(0.006,0.006,0.32,8),new THREE.MeshBasicMaterial({color:ACC}));
+goalPole.position.y=0.16;
+const goalCap=new THREE.Mesh(new THREE.SphereGeometry(0.022,16,8),new THREE.MeshBasicMaterial({color:ACC})); goalCap.position.y=0.33;
+goal.add(goalRing,goalPulse,goalPole,goalCap); goal.visible=false;
+
+// cursor ghost (where a tap would set the goal)
+const ghost=new THREE.Mesh(new THREE.RingGeometry(0.12,0.135,48),new THREE.MeshBasicMaterial({color:0xffffff,side:THREE.DoubleSide,transparent:true,opacity:.35,depthWrite:false}));
+ghost.rotation.x=-Math.PI/2; ghost.position.y=0.004; ghost.visible=false; scene.add(ghost);
+
+// start marker, past goals, driven trail
+function label(text){
+  const c=document.createElement('canvas'), g=c.getContext('2d'); c.width=256; c.height=64;
+  g.font='600 30px Inter, system-ui, sans-serif'; g.fillStyle='rgba(237,239,242,.75)'; g.textAlign='center'; g.textBaseline='middle'; g.fillText(text,128,32);
+  const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),transparent:true,depthWrite:false}));
+  s.scale.set(0.32,0.08,1); return s;
+}
+const home=new THREE.Group(); scene.add(home);
+const homeRing=new THREE.Mesh(new THREE.RingGeometry(0.09,0.1,48),new THREE.MeshBasicMaterial({color:0xedeff2,side:THREE.DoubleSide,transparent:true,opacity:.55}));
+homeRing.rotation.x=-Math.PI/2; homeRing.position.y=0.004;
+const homeDot=new THREE.Mesh(new THREE.CircleGeometry(0.018,24),new THREE.MeshBasicMaterial({color:0xedeff2,side:THREE.DoubleSide,transparent:true,opacity:.7}));
+homeDot.rotation.x=-Math.PI/2; homeDot.position.y=0.005;
+const homeLabel=label('start'); homeLabel.position.y=0.11;
+home.add(homeRing,homeDot,homeLabel); home.visible=false;
+const pastGroup=new THREE.Group(); scene.add(pastGroup);
+const trail=new THREE.Line(new THREE.BufferGeometry(),new THREE.LineBasicMaterial({color:0xedeff2,transparent:true,opacity:.22}));
+trail.position.y=0.003; trail.frustumCulled=false; scene.add(trail);
+
+// LiDAR classes
+const CLASSES=[
+  {key:'obstacle',name:'Obstacle',  hint:'Kept: what Nav2 avoids',                   color:css('--c-obstacle'),size:.04},
+  {key:'noise',   name:'Noise',     hint:'In the height band but isolated: dropped', color:css('--c-noise'),size:.055},
+  {key:'floor',   name:'Floor',     hint:'Below the band (floor fitted per scan)',   color:css('--c-floor'),size:.022,opacity:.8},
+  {key:'high',    name:'Too high',  hint:'Above the band: the truck fits under',     color:css('--c-high'),size:.028,opacity:.75},
+  {key:'self',    name:'Truck body',hint:'Removed by the self-filter crop box',      color:css('--c-self'),size:.035},
+];
+const lidarPts={}, hiddenCls=new Set(JSON.parse(localStorage.getItem('hiddenCls')||'[]'));
+for(const c of CLASSES) lidarPts[c.key]=cloud(new THREE.Color(c.color),c.size,c.opacity??1);
+const band=new THREE.Mesh(new THREE.CircleGeometry(4,96),new THREE.MeshBasicMaterial({color:0xff4f97,transparent:true,opacity:.03,side:THREE.DoubleSide,depthWrite:false}));
+band.rotation.x=-Math.PI/2; scene.add(band);
+const bandEdge=new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([...Array(128)].map((_,i)=>{const a=i/128*Math.PI*2; return new THREE.Vector3(4*Math.cos(a),0,4*Math.sin(a));})),
+  new THREE.LineBasicMaterial({color:0xff4f97,transparent:true,opacity:.22}));
+scene.add(bandEdge);
+
+// ---------- view switch ----------
+let view=location.hash==='#lidar'?'lidar':'drive';
+function placePill(){const b=document.querySelector(`#views button[data-v="${view}"]`), p=document.querySelector('#views .pill');
+  p.style.left=b.offsetLeft+'px'; p.style.width=b.offsetWidth+'px';
+  document.querySelectorAll('#views button').forEach(x=>x.classList.toggle('on',x===b));}
+document.querySelectorAll('#views button').forEach(b=>b.onclick=()=>{view=b.dataset.v; history.replaceState(null,'',view==='lidar'?'#lidar':'#'); placePill(); legend(); layers();});
+requestAnimationFrame(placePill);
+function layers(){
+  const d=view==='drive';
+  driveObjs.forEach(o=>o.visible=d);
+  for(const c of CLASSES) lidarPts[c.key].visible=!d&&!hiddenCls.has(c.key);
+  band.visible=bandEdge.visible=!d;
+}
+
+// ---------- legend (bottom left) ----------
+function legend(){
+  const el=$('legend');
+  if(view==='lidar'){
+    el.className='glass cls';
+    el.innerHTML=CLASSES.map(c=>`<div class="item${hiddenCls.has(c.key)?' off':''}" data-k="${c.key}" title="${esc(c.hint)}">
+      <i class="sw" style="background:${c.color}"></i><span>${c.name}</span><span class="n num" id="n-${c.key}">–</span></div>`).join('')
+      +`<div class="foot" id="fit">Floor fit –</div>`;
+    el.querySelectorAll('.item').forEach(it=>it.onclick=()=>{const k=it.dataset.k; hiddenCls.has(k)?hiddenCls.delete(k):hiddenCls.add(k);
+      it.classList.toggle('off',hiddenCls.has(k)); localStorage.setItem('hiddenCls',JSON.stringify([...hiddenCls])); layers();});
+  } else {
+    el.className='glass';
+    const sw=(c,t)=>`<div class="item"><i class="sw" style="background:${c}"></i><span>${t}</span><span></span></div>`;
+    el.innerHTML=sw('#ff5a5f','Blocked')+sw('#ff8a3d','Too close for the truck')+sw('rgba(242,181,68,.6)','Keep-away cost')
+      +sw('#e8ecf1','Obstacle points')+sw('#5aa9ff','Path · dashed until Go')+sw('rgba(237,239,242,.5)','Driven so far');
+  }
+}
+legend(); layers();
+
+// ---------- camera ----------
+let top=false, dist=1.7;
+$('camView').onclick=()=>{top=!top; $('camView').classList.toggle('on',top); $('camView').title=top?'Chase view':'Top view';};
+$('zin').onclick=()=>dist=Math.max(0.6,dist/1.25);
+$('zout').onclick=()=>dist=Math.min(7,dist*1.25);
+renderer.domElement.addEventListener('wheel',e=>{e.preventDefault(); dist=Math.max(0.6,Math.min(7,dist*(e.deltaY<0?1/1.1:1.1)));},{passive:false});
+const camPos=new THREE.Vector3(-2,1.5,0), camTgt=new THREE.Vector3();
+
+// ---------- tap the ground to set a goal ----------
+const ray=new THREE.Raycaster(), ground=new THREE.Plane(new THREE.Vector3(0,1,0),0), ndc=new THREE.Vector2(), hit=new THREE.Vector3();
+function groundAt(ev){
+  const r=renderer.domElement.getBoundingClientRect();
+  ndc.set(((ev.clientX-r.left)/r.width)*2-1, -((ev.clientY-r.top)/r.height)*2+1);
+  ray.setFromCamera(ndc,camera);
+  return ray.ray.intersectPlane(ground,hit)?{x:hit.x,y:-hit.z}:null;
+}
+function goalsAllowed(){
+  if(!S) return false;
+  const m=S.mission, st=S.stack.state;
+  return (st==='up'||st==='external') && ['idle','preview','result'].includes(m.phase);
+}
+let down=null;
+renderer.domElement.addEventListener('pointerdown',e=>{down={x:e.clientX,y:e.clientY};});
+renderer.domElement.addEventListener('pointermove',e=>{
+  const ok=goalsAllowed() && S.mission.you_may_drive && e.pointerType==='mouse';
+  const p=ok&&groundAt(e); ghost.visible=!!p; if(p) ghost.position.set(p.x,0.004,-p.y);
+  renderer.domElement.style.cursor=ok?'crosshair':'';
+});
+renderer.domElement.addEventListener('pointerleave',()=>ghost.visible=false);
+renderer.domElement.addEventListener('pointerup',e=>{
+  if(!down||Math.hypot(e.clientX-down.x,e.clientY-down.y)>6) return; down=null;
+  if(!goalsAllowed()) return;
+  if(!S.mission.you_may_drive){toast("Join the rover's hotspot to set goals"); return;}
+  const p=groundAt(e); if(p) mission('preview',{x:+p.x.toFixed(3),y:+p.y.toFixed(3)});
+});
 
 // ---------- data ----------
-let S=null, lastOk=0, lastSeen='';
+let S=null, lastOk=0;
 async function poll(){
-  try{const r=await fetch('/state',{cache:'no-store'}); S=await r.json(); lastOk=Date.now(); apply();}catch(e){}
-  setTimeout(poll,200);
+  try{const r=await fetch(view==='lidar'?'/state?lidar=1':'/state',{cache:'no-store',headers:H}); S=await r.json(); lastOk=Date.now(); apply();}catch(e){}
+  setTimeout(poll,view==='lidar'?250:200);
+}
+let beatTimer=null;
+function beats(hold){ // dead-man: while this tab holds the drive it must keep saying so
+  if(hold&&!beatTimer) beatTimer=setInterval(()=>post('/api/mission',{action:'beat'}),150);
+  if(!hold&&beatTimer){clearInterval(beatTimer); beatTimer=null;}
 }
 function apply(){
-  if(!truckBuilt && S.outline) buildTruck(S.outline);
-  setCloud(floorPts,S.floor); setCloud(obstPts,S.obst); setCost(S.cost,S.cost_res);
-  setRibbon(pathGlow,S.path,0.16); setRibbon(pathLine,S.path,0.045); setRibbon(arcBand,S.arc,0.145);
-  const g=S.path.length?S.path[S.path.length-1]:null;
-  goalPin.visible=goalRing.visible=!!g;
-  if(g){goalPin.position.copy(W(g[0],g[1],0.2)); goalRing.position.copy(W(g[0],g[1],0.005));}
-  look.visible=!!S.lookahead; if(S.lookahead) look.position.copy(W(S.lookahead[0],S.lookahead[1],0.05));
-  hud();
+  if(!truckBuilt&&S.outline) buildTruck(S.outline);
+  const m=S.mission;
+  beats(m.you_hold||m.phase==='arming');
+  if(view==='drive'){
+    setCloud(floorPts,S.floor); setCloud(obstPts,S.obst); setCost(S.cost,S.cost_res);
+    setRibbon(arcBand,S.arc,0.145);
+  } else if(S.lidar_view){
+    for(const c of CLASSES) setCloud(lidarPts[c.key],S.lidar_view.classes[c.key]||[]);
+    lidarCounts();
+  }
+  // path: dashed preview, solid while driving, nothing otherwise
+  const driving=m.phase==='driving'||m.phase==='arming';
+  setRibbon(previewLine,m.phase==='preview'?m.preview:null,0.04,[0.12,0.08]);
+  const live=driving?(S.path.length>1?S.path:m.preview):null;
+  setRibbon(pathGlow,live,0.16); setRibbon(pathLine,live,0.045);
+  const g=m.goal; goal.visible=!!g&&['planning','preview','arming','driving'].includes(m.phase);
+  if(g) goal.position.copy(W(g.x,g.y));
+  goalRing.material.opacity=m.phase==='planning'?.5:1;
+  // session: start, past goals, trail
+  const up=S.stack.state==='up'||S.stack.state==='external';
+  home.visible=up; home.position.copy(W(m.home[0],m.home[1]));
+  const pz=S.pose||{x:0,y:0}; homeLabel.visible=Math.hypot(pz.x-m.home[0],pz.y-m.home[1])>0.6;   // not inside the truck
+  setPast(m.past);
+  trail.geometry.dispose(); trail.geometry=new THREE.BufferGeometry().setFromPoints((m.trail||[]).map(([x,y])=>W(x,y)));
+  layers(); systems(); topbar(); sheet(); notices();
+}
+const pastKey={v:''};
+function setPast(past){
+  const k=JSON.stringify(past); if(k===pastKey.v) return; pastKey.v=k;
+  pastGroup.clear();
+  for(const p of past){
+    const ok=p.outcome==='arrived';
+    const r=new THREE.Mesh(new THREE.RingGeometry(0.06,0.072,32),new THREE.MeshBasicMaterial({color:ok?0x3ad29f:0xff5a5f,side:THREE.DoubleSide,transparent:true,opacity:.55}));
+    r.rotation.x=-Math.PI/2; r.position.copy(W(p.x,p.y,0.004)); pastGroup.add(r);
+  }
 }
 poll();
 
-// ---------- camera: chase (Tesla-style) or top view ----------
-let top=false, dist=1.6;
-document.getElementById('view').onclick=e=>{top=!top; e.target.classList.toggle('on',top); e.target.textContent=top?'Chase view':'Top view';};
-document.getElementById('zin').onclick=()=>dist=Math.max(0.6,dist/1.25);
-document.getElementById('zout').onclick=()=>dist=Math.min(6,dist*1.25);
-addEventListener('wheel',e=>{dist=Math.max(0.6,Math.min(6,dist*(e.deltaY<0?1/1.1:1.1)))});
-const camPos=new THREE.Vector3(-2,1.5,0), camTgt=new THREE.Vector3();
-function frame(){
+function frame(t){
   requestAnimationFrame(frame);
-  document.getElementById('stale').style.display=(Date.now()-lastOk>1500)?'block':'none';
-  if(S&&S.pose){
-    const {x,y,yaw}=S.pose;
+  $('offline').hidden=!(lastOk&&Date.now()-lastOk>1500);
+  if(S){
+    const {x,y,yaw}=S.pose||{x:0,y:0,yaw:0};
     truck.position.copy(W(x,y)); truck.rotation.y=yaw;
     grid.position.set(Math.round(x),0,Math.round(-y));
+    band.position.copy(W(x,y,(S.ground&&S.ground.min_height)||0.07)); bandEdge.position.copy(band.position);
     const f=[Math.cos(yaw),Math.sin(yaw)];
-    let pos, tgt;
-    if(top){ pos=W(x+f[0]*1.2,y+f[1]*1.2,4.5*dist/1.6); tgt=W(x+f[0]*1.2+0.001*f[0],y+f[1]*1.2,0);
-             camera.up.set(f[0],0,-f[1]); }
-    else   { pos=W(x-f[0]*1.1*dist,y-f[1]*1.1*dist,0.75*dist); tgt=W(x+f[0]*1.6,y+f[1]*1.6,0);
-             camera.up.set(0,1,0); }
-    camPos.lerp(pos,0.15); camTgt.lerp(tgt,0.15);
-    camera.position.copy(camPos); camera.lookAt(camTgt);
+    let pos,tgt;
+    if(top){ pos=W(x+f[0]*1.2,y+f[1]*1.2,4.5*dist/1.7); tgt=W(x+f[0]*1.2+0.001*f[0],y+f[1]*1.2,0); camera.up.set(f[0],0,-f[1]); }
+    else   { pos=W(x-f[0]*1.1*dist,y-f[1]*1.1*dist,0.75*dist); tgt=W(x+f[0]*1.6,y+f[1]*1.6,0); camera.up.set(0,1,0); }
+    camPos.lerp(pos,0.12); camTgt.lerp(tgt,0.12); camera.position.copy(camPos); camera.lookAt(camTgt);
+    const driving=S.mission.phase==='driving';
+    const k=driving?((t/1400)%1):0;
+    goalPulse.visible=driving; goalPulse.scale.setScalar(1+k*1.6); goalPulse.material.opacity=.55*(1-k);
   }
   renderer.render(scene,camera);
 }
-frame();
+requestAnimationFrame(frame);
 
-// ---------- HUD ----------
-function hud(){
-  const g=S.gate||{}, d=S.driver||{}, el=document.getElementById('gate');
-  if(g.armed){ const stop=(g.out_v===0 && Math.abs(g.command_v||0)>0.01);
-    el.textContent=(stop?'STOPPING · ':'ARMED · ')+g.reason; el.style.background=stop?'var(--bad)':'var(--ok)'; el.style.color='#0b0d10'; }
-  else { el.textContent='DISARMED · '+(g.reason||'–'); el.style.background='var(--panel)'; el.style.color='var(--text)'; }
-  document.getElementById('speed').textContent=(S.speed||0).toFixed(2);
-  document.getElementById('target').textContent=g.out_v!=null? g.out_v.toFixed(2)+' m/s':'–';
-  const tv=d.throttle!=null? d.throttle*4.096 : null, sv=d.steering!=null? d.steering*4.096 : null;
-  document.getElementById('thr').textContent= tv!=null? ((tv-1.58)/(tv>=1.58?1.35:1.0)*100).toFixed(0)+' %':'–';
-  document.getElementById('steer').textContent= sv!=null? (sv>1.67?'left ':sv<1.65?'right ':'')+Math.abs((sv-1.66)/(sv>1.66?1.24:1.62)*100).toFixed(0)+' %':'–';
-  const tr=document.getElementById('track'); tr.textContent=S.tracking?'tracking':'LOST'; tr.style.color=S.tracking?'var(--ok)':'var(--bad)';
-  document.getElementById('near').textContent=S.nearest!=null? S.nearest.toFixed(2)+' m':'clear';
-  document.getElementById('togo').textContent=S.togo!=null? S.togo.toFixed(2)+' m':'–';
+// ---------- top bar + systems ----------
+const STALE={lidar:.6,imu:.4,ground:.6,lidar_odom:1.2,ekf:.6,gate:1.2,driver:.6};
+const rows={}, rowText={};
+function setRow(k,state,text){rows[k]=state; rowText[k]=text; const r=$('s-'+k); r.querySelector('.dot').className='dot '+state; const v=r.querySelector('.v'); v.textContent=text; v.title=text;}
+function systems(){
+  const Hh=S.health||{}, up=S.stack.state==='up'||S.stack.state==='external';
+  // optional rows (the drive layer) are grey, not red, while it is not running
+  const fresh=(k,optional)=>{const h=Hh[k]||{};
+    if(h.age==null){setRow(k,optional?'':'bad',optional?'—':'Not running'); return null;}
+    if(h.age>STALE[k]){setRow(k,optional?'':'bad',optional?'—':'Stale · '+h.age.toFixed(1)+' s'); return null;} return h;};
+  let h;
+  if(h=fresh('lidar')) setRow('lidar',S.simulated?'warn':'ok',(S.simulated?'Simulated · ':'')+h.hz.toFixed(0)+' Hz');
+  if(h=fresh('imu')){const c=(S.imu||{}).calibration; setRow('imu',c&&c.gyro<3?'warn':'ok',h.hz.toFixed(0)+' Hz'+(c?` · gyro ${c.gyro}/3`:''));}
+  if(h=fresh('ground')){const g=S.ground||{}, [p]=g.tilt_deg||[0];
+    g.fitted?setRow('ground','ok',`Fitted · ${p>=0?'+':''}${p.toFixed(1)}°`):setRow('ground','warn','Calibrated plane');}
+  if(h=fresh('lidar_odom',!up)) setRow('lidar_odom',S.tracking?'ok':'bad',S.tracking?'Tracking':'Lost');
+  if(h=fresh('ekf',!up)) setRow('ekf','ok',h.hz.toFixed(0)+' Hz');
+  if(h=fresh('gate',!up)){const g=S.gate||{}; setRow('gate',g.armed?'ok':'',(g.armed?'Armed':'Disarmed')+(g.reason&&g.reason!=='disarmed'?' · '+g.reason:''));}
+  if(h=fresh('driver',!up)){const d=S.driver||{};
+    setRow('driver',d.dac_errors>0?'bad':d.backend==='mock'?'warn':'ok',(d.backend==='mock'?'Mock · dry run':d.backend||'')+(d.dac_errors>0?` · ${d.dac_errors} errors`:''));}
+  const st=S.stack.state;
+  setRow('stack',up?'ok':st==='off'?'':'warn',
+    {off:'Off',starting:'Starting',stopping:'Stopping',up:S.stack.dry_run?'Running · dry run':'Running',external:'Running · from a terminal'}[st]||st);
+}
+function topbar(){
+  $('simchip').hidden=$('simframe').hidden=!S.simulated;
+  // one status line: the worst thing, in words
+  const names={lidar:'LiDAR',imu:'IMU',ground:'Floor filter',lidar_odom:'LiDAR odometry',ekf:'Pose',gate:'Safety gate',driver:'Driver'};
+  // simulated LiDAR and the mock DAC have their own badges: not repeated here
+  const bad=Object.keys(names).find(k=>rows[k]==='bad'), warn=Object.keys(names).find(k=>rows[k]==='warn'&&k!=='lidar'&&k!=='driver');
+  let dot='ok', txt='All systems nominal';
+  if(bad){dot='bad'; txt=names[bad]+' · '+rowText[bad].toLowerCase();}
+  else if(warn){dot='warn'; txt=names[warn]+' · '+rowText[warn].toLowerCase();}
+  else if(S.simulated){dot='warn'; txt='Sensors nominal';}
+  if(S.gate&&S.gate.armed&&!bad){dot='ok'; txt='Armed';}
+  $('statusBtn').querySelector('.dot').className='dot '+dot; $('statusBtn').querySelector('.txt').textContent=txt;
+}
+$('statusBtn').onclick=e=>{e.stopPropagation(); $('sys').classList.toggle('closed');};
+document.addEventListener('pointerdown',e=>{if(!$('sys').contains(e.target)&&!$('statusBtn').contains(e.target)) $('sys').classList.add('closed');});
+
+function lidarCounts(){
+  const g=S.ground||{}, n={...(g.counts||{}),self:S.lidar_view.self_count};
+  const total=Object.values(n).reduce((a,b)=>a+(b||0),0)||1;
+  for(const c of CLASSES){const el=$('n-'+c.key); if(el){const v=n[c.key]; el.textContent=v!=null?(v>=1000?(v/1000).toFixed(1)+'k':v)+' · '+(100*v/total).toFixed(v/total<.01?1:0)+'%':'–';}}
+  const fit=$('fit'); if(!fit) return;
+  if(!g.counts) fit.textContent='Floor fit · no data';
+  else if(g.fitted){const [p,r]=g.tilt_deg; fit.innerHTML=`Floor <b>fitted</b> · ${g.floor_points.toLocaleString()} pts<br>Δpitch ${p.toFixed(1)}° · Δroll ${r.toFixed(1)}° · band ${(g.min_height*100).toFixed(0)}–${(g.max_height*100).toFixed(0)} cm`;}
+  else fit.innerHTML=`Floor <b style="color:var(--warn)">calibrated plane</b><br>fit had ${g.floor_points} pts · ${g.fallback}/${g.scans} scans fell back`;
+}
+
+// ---------- toast ----------
+let toastT=null;
+function toast(msg){if(!msg) return; const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(toastT); toastT=setTimeout(()=>t.classList.remove('show'),3600);}
+let lastNotice=null;
+function notices(){const n=S.mission.notice; if(n&&n!==lastNotice) toast(n); lastNotice=n;}
+
+// ---------- the sheet: always says what is going on and what you can do ----------
+let sheetKey='';
+const fmtM=v=>v==null?'–':v.toFixed(v<10?2:1);
+const pathLen=p=>p.reduce((a,c,i)=>i?a+Math.hypot(c[0]-p[i-1][0],c[1]-p[i-1][1]):0,0);
+function sheet(){
+  const m=S.mission, st=S.stack.state, armed=!!(S.gate&&S.gate.armed);
+  const may=m.you_may_drive, dry=S.stack.dry_run;
+  const tag=dry?'<span class="tag">Dry run</span>':'';
+  let key, html;
+  const live=(k,h)=>{key=k; html=h;};
+  if(st==='off'){
+    live('off'+S.stack.error,`
+      <div class="eyebrow">Drive stack</div>
+      <div class="title">Sensors only</div>
+      <div class="sub">Start the driving stack to plan and drive. It always starts disarmed.</div>
+      ${S.stack.error?`<div class="err">${esc(S.stack.error)}</div>`:''}
+      <div class="actions"><button class="btn primary grow" data-do="startDialog">Start driving stack</button></div>`);
+  } else if(st==='starting'||st==='stopping'){
+    live(st,`<div class="eyebrow">Drive stack</div>
+      <div class="title">${st==='starting'?'Starting…':'Stopping…'}</div>
+      <div class="sub">${st==='starting'?'Localization and Nav2 are coming up. Usually 15–30 s.':'Writing neutral to the DAC and shutting Nav2 down.'}</div>
+      <div class="bar"><i></i></div>
+      ${st==='starting'?'<div class="actions"><button class="btn grow" data-do="stackStop">Cancel</button></div>':''}`);
+  } else if(armed&&!['arming','driving'].includes(m.phase)){
+    live('extarmed',`<div class="eyebrow" style="color:var(--stop)">Armed outside this page</div>
+      <div class="title">The gate is armed</div>
+      <div class="sub">Something else armed it (a terminal or go_to.py).</div>
+      <div class="actions"><button class="btn stop" data-do="stop">Stop</button></div>`);
+  } else if(m.phase==='idle'){
+    live('idle'+may+dry,`
+      <div class="eyebrow">Ready ${tag}</div>
+      <div class="title">${may?'Tap the ground to set a goal':'Watching'}</div>
+      <div class="sub">${may?'You’ll see the path before anything moves.':'Join the rover’s hotspot to set goals and drive.'}</div>
+      <div class="actions">
+        <button class="btn grow" data-do="ahead" ${may?'':'disabled'}>Ahead 1 m</button>
+        <button class="btn grow" data-do="homeGoal" ${may?'':'disabled'}>Return to start</button>
+        <button class="btn icon" data-do="menu" title="More" aria-label="More">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
+      </div>`);
+  } else if(m.phase==='planning'){
+    live('planning',`<div class="eyebrow">Goal ${tag}</div>
+      <div class="title">Planning…</div><div class="sub">Looking around, then asking Nav2 for a path.</div>
+      <div class="bar"><i></i></div>
+      <div class="actions"><button class="btn grow" data-do="cancel">Cancel</button></div>`);
+  } else if(m.phase==='preview'){
+    const L=pathLen(m.preview), eta=L/Math.max(0.05,S.stack.max_speed*0.75);
+    live('preview'+L.toFixed(2)+may,`<div class="eyebrow">Goal ${tag}</div>
+      <div class="title num">${L.toFixed(1)} m path</div>
+      <div class="sub">About ${Math.max(1,Math.round(eta))} s at up to ${S.stack.max_speed.toFixed(2)} m/s. Nothing moves until Go.</div>
+      <div class="actions"><button class="btn grow" data-do="cancel">Cancel</button>
+        <button class="btn primary grow" data-do="go" ${may?'':'disabled'}>Go</button></div>`);
+  } else if(m.phase==='arming'||m.phase==='driving'){
+    const who=m.you_hold?'from this device':(m.holder?'· '+esc(m.holder):'');
+    live('driving'+who+m.phase,`<div class="eyebrow">${m.phase==='arming'?'Arming':'Driving'} ${who} ${tag}</div>
+      <div class="metrics">
+        <div class="metric"><b class="num" id="mRem">–</b><span>to go</span></div>
+        <div class="metric"><b class="num" id="mSpd">–</b><span>speed</span></div>
+        <div class="metric"><b class="num" id="mT">–</b><span>elapsed</span></div>
+        <div class="metric"><b class="num" id="mNear">–</b><span>nearest ahead</span></div>
+      </div>
+      <div class="actions"><button class="btn stop" data-do="stop">Stop</button></div>`);
+  } else if(m.phase==='result'){
+    const r=m.result||{}, ok=r.outcome==='arrived';
+    live('result'+JSON.stringify(r)+may,`<div class="eyebrow" style="color:${ok?'var(--go)':'var(--stop)'}">${ok?'Goal reached':'Goal ended'} ${tag}</div>
+      <div class="title">${esc(r.title)}</div>
+      ${r.detail?`<div class="sub">${esc(r.detail)}</div>`:''}
+      <div class="metrics small">
+        <div class="metric"><b class="num">${fmtM(r.off_m)}<small>m</small></b><span>from goal</span></div>
+        <div class="metric"><b class="num">${r.seconds!=null?r.seconds.toFixed(1):'–'}<small>s</small></b><span>time</span></div>
+        <div class="metric"><b class="num">${r.recoveries??0}</b><span>recoveries</span></div>
+      </div>
+      <div class="actions"><button class="btn grow" data-do="dismiss">New goal</button>
+        <button class="btn grow" data-do="homeGoal" ${may?'':'disabled'}>Return to start</button></div>`);
+  }
+  if(key!==sheetKey){
+    sheetKey=key;
+    const fresh=document.createElement('div'); fresh.className='in'; fresh.innerHTML=html;
+    $('sheet').querySelector('.in').replaceWith(fresh); $('sheet').querySelector('.menu')?.remove();
+    fresh.querySelectorAll('[data-do]').forEach(b=>b.onclick=e=>{e.stopPropagation(); act(b.dataset.do);});
+  }
+  if(m.phase==='driving'||m.phase==='arming'){
+    const set=(id,v,u)=>{const el=$(id); if(el) el.innerHTML=`${v}<small>${u}</small>`;};
+    set('mRem',fmtM(m.remaining),'m'); set('mSpd',(S.speed||0).toFixed(2),'m/s');
+    set('mT',m.elapsed!=null?m.elapsed.toFixed(1):'–','s'); set('mNear',S.nearest!=null?S.nearest.toFixed(2):'clear',S.nearest!=null?'m':'');
+  }
+}
+function act(what){
+  if(what==='startDialog') return startDialog();
+  if(what==='stackStop') return post('/api/stack',{action:'stop'});
+  if(what==='stop') return mission('stop');
+  if(what==='cancel') return mission('cancel');
+  if(what==='dismiss') return mission('dismiss');
+  if(what==='go') return mission('go');
+  if(what==='ahead') return mission('preview',{ahead:1.0});
+  if(what==='homeGoal') return mission('preview',{home:true});
+  if(what==='menu') return toggleMenu();
+}
+function toggleMenu(){
+  const sh=$('sheet'); let m=sh.querySelector('.menu');
+  if(m){m.remove(); return;}
+  m=document.createElement('div'); m.className='menu glass';
+  m.innerHTML=`<button data-m="home">Set start here</button><button data-m="stopStack" class="danger">Stop driving stack</button>`;
+  m.querySelector('[data-m=home]').onclick=()=>{mission('home'); m.remove(); toast('Start moved to where the rover is');};
+  m.querySelector('[data-m=stopStack]').onclick=()=>{post('/api/stack',{action:'stop'}); m.remove();};
+  sh.appendChild(m);
+}
+document.addEventListener('pointerdown',e=>{const m=$('sheet').querySelector('.menu'); if(m&&!m.contains(e.target)&&!e.target.closest('[data-do=menu]')) m.remove();});
+
+// Space / Escape: stop, from anywhere on the page
+addEventListener('keydown',e=>{
+  if(!S) return;
+  if((e.key===' '||e.key==='Escape')&&(S.gate&&S.gate.armed||['arming','driving'].includes(S.mission.phase))){e.preventDefault(); mission('stop');}
+});
+
+// ---------- start dialog ----------
+function startDialog(){
+  const sim=S.simulated, may=S.mission.you_may_drive;
+  let mode=(sim||!may)?'dry':'real';
+  const scrim=document.createElement('div'); scrim.id='scrim';
+  scrim.innerHTML=`<div id="dialog" class="glass">
+    <div class="eyebrow">Drive stack</div><div class="title">Start driving stack</div>
+    <div class="sub">Localization, Nav2, the safety gate and the driver. It comes up disarmed: nothing moves until Go.</div>
+    <div class="label">Mode</div>
+    <button class="choice" data-mode="real" ${sim||!may?'disabled':''}><b>Drive the truck</b>
+      <span>${sim?'Needs the real LiDAR (it is simulated now)':!may?'Only from the rover’s hotspot':'Real DAC: the truck moves once you press Go'}</span></button>
+    <button class="choice" data-mode="dry"><b>Dry run</b><span>Mock DAC: plans and arms, but the truck never moves</span></button>
+    <div id="checks">
+      <div class="label">Before you start</div>
+      <label class="check"><input type="checkbox">The Pi was switched on before the truck</label>
+      <label class="check"><input type="checkbox">Controller and truck are on</label>
+      <label class="check"><input type="checkbox">The area around the rover is clear</label>
+    </div>
+    <div class="actions"><button class="btn grow" data-x="cancel">Cancel</button><button class="btn primary grow" data-x="start">Start</button></div>
+  </div>`;
+  document.body.appendChild(scrim);
+  const sync=()=>{
+    scrim.querySelectorAll('.choice').forEach(c=>c.classList.toggle('on',c.dataset.mode===mode));
+    scrim.querySelector('#checks').hidden=mode!=='real';
+    const all=[...scrim.querySelectorAll('.check input')].every(i=>i.checked);
+    scrim.querySelector('[data-x=start]').disabled=mode==='real'&&!all;
+  };
+  scrim.querySelectorAll('.choice').forEach(c=>c.onclick=()=>{if(!c.disabled){mode=c.dataset.mode; sync();}});
+  scrim.querySelectorAll('.check input').forEach(i=>i.onchange=sync);
+  const close=()=>scrim.remove();
+  scrim.onclick=e=>{if(e.target===scrim) close();};
+  scrim.querySelector('[data-x=cancel]').onclick=close;
+  scrim.querySelector('[data-x=start]').onclick=async()=>{close(); const r=await post('/api/stack',{action:'start',dry_run:mode==='dry'}); if(!r.ok) toast(r.message);};
+  sync();
 }
 </script></body></html>
