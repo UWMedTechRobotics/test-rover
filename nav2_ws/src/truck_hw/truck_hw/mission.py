@@ -1,0 +1,276 @@
+"""Mission control behind the browser page: one goal at a time, always back to a known state.
+
+    idle -> planning -> preview -> arming -> driving -> result -> idle
+                 \\-> idle (no path)      \\-> result (stopped / aborted / lost contact / ...)
+
+Rules (the page only asks; everything is decided here, in the ROS thread):
+  * Setting goals and Go only from a driving network (the rover's hotspot): someone who can see it.
+  * The device that pressed Go holds the drive. It must beat every ~150 ms; after `deadman_s`
+    without one (tab closed, Wi-Fi gone, laptop asleep) the goal is cancelled and the gate disarmed.
+  * Stop works for everyone, from anywhere, in any state, and always disarms.
+  * Every goal ends with the gate disarmed (as go_to.py), whatever ended it.
+  * Simulated LiDAR: only a dry run (mock DAC) may arm.
+  * One origin per drive session: map (0, 0), where the drive stack started. Goals are map points,
+    so they chain; "return to start" drives there. set_home moves it.
+
+ROS is reached through `ros` (see RosLink in truck_viz): clear_costmaps(), compute_path(goal, cb),
+arm(value, cb), send_goal(goal, on_feedback, on_result, on_accept), cancel(handle). Tests use a fake.
+"""
+import ipaddress
+import math
+import threading
+import time
+from collections import deque
+
+OUTCOME_TEXT = {
+    'arrived': 'Arrived', 'aborted': 'Nav2 gave up', 'stopped': 'Stopped', 'timeout': 'Time limit',
+    'rejected': 'Goal rejected', 'canceled': 'Canceled', 'arm_failed': 'Could not arm',
+}
+
+
+def on_network(ip, networks):
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(addr in ipaddress.ip_network(n, strict=False) for n in networks)
+
+
+class Mission:
+    def __init__(self, ros, drive_networks=('10.42.0.0/24',), deadman_s=0.6, look_s=1.5,
+                 time_limit_s=120.0, trail_step=0.05):
+        self.ros = ros
+        self.networks = list(drive_networks)
+        self.deadman_s, self.look_s, self.time_limit_s = deadman_s, look_s, time_limit_s
+        self.trail_step = trail_step
+        self.lock = threading.RLock()   # ROS callbacks may run inside a locked call
+        self.queue = deque()
+        self.phase = 'idle'
+        self.goal = None            # {'x', 'y', 'yaw'}
+        self.seq = 0                # bumps per goal: late callbacks of an old goal are ignored
+        self.preview = []           # [[x, y], ...] planned before Go (dashed)
+        self.look_until = None
+        self.path_asked = False
+        self.handle = None
+        self.holder = None          # {'client', 'name', 'beat'}
+        self.started = None
+        self.armed_at = None
+        self.feedback = {}
+        self.result = None
+        self.notice = None          # one-line message for the page, e.g. "No path to that point"
+        self.notice_at = 0.0        # shown for a few seconds only
+        self.home = [0.0, 0.0]
+        self.trail = []
+        self.past = []              # [{'x', 'y', 'outcome'}] this session
+        self.pose = None
+        self.session = 0
+
+    # ---------- from the HTTP threads ----------
+    def may_drive(self, ip):
+        return on_network(ip, self.networks)
+
+    def command(self, action, args, client, name, ip):
+        """Validate who may do it, then queue it for tick(). Returns (accepted, message)."""
+        if action not in ('stop', 'beat', 'preview', 'go', 'cancel', 'dismiss', 'home'):
+            return False, 'unknown action'
+        if action not in ('stop', 'beat') and not self.may_drive(ip):
+            return False, "Join the rover's hotspot to set goals and drive"
+        with self.lock:
+            if action == 'beat':        # cheap and frequent: handled here, not queued
+                if self.holder and self.holder['client'] == client:
+                    self.holder['beat'] = time.monotonic()
+                    return True, ''
+                return False, 'not holding the drive'
+            self.queue.append((action, dict(args or {}), client, name))
+        return True, 'ok'
+
+    def snapshot(self, client=None, ip=None):
+        with self.lock:
+            fb = self.feedback
+            return {
+                'phase': self.phase, 'goal': self.goal, 'preview': self.preview,
+                'result': self.result, 'home': self.home,
+                'notice': self.notice if time.monotonic() - self.notice_at < 4.0 else None,
+                'trail': self.trail[-2000:], 'past': self.past[-50:],
+                'elapsed': (round(time.monotonic() - self.started, 1)
+                            if self.started and self.phase == 'driving' else None),
+                'remaining': fb.get('distance_remaining'), 'recoveries': fb.get('recoveries', 0),
+                'holder': self.holder['name'] if self.holder else None,
+                'you_hold': bool(self.holder and client and self.holder['client'] == client),
+                'you_may_drive': self.may_drive(ip) if ip else False,
+            }
+
+    # ---------- ROS thread ----------
+    def new_session(self):
+        """Drive stack (re)started: odometry starts again at (0, 0)."""
+        with self.lock:
+            self.session += 1
+            self.home, self.trail, self.past = [0.0, 0.0], [], []
+            self._reset_goal('idle')
+
+    def tick(self, now, pose, gate, stack_up, simulated=False, dry_run=False):
+        """Run queued commands and watch the drive. gate: latest /nav/safety_status dict when fresh."""
+        with self.lock:
+            self.pose = pose
+            if pose and (not self.trail or math.hypot(pose['x'] - self.trail[-1][0],
+                                                      pose['y'] - self.trail[-1][1]) >= self.trail_step):
+                self.trail.append([round(pose['x'], 3), round(pose['y'], 3)])
+                del self.trail[:-5000]
+            while self.queue:
+                self._run(*self.queue.popleft(), now=now, pose=pose, stack_up=stack_up,
+                          simulated=simulated, dry_run=dry_run)
+            if self.phase == 'planning' and not self.path_asked and now >= self.look_until:
+                self.path_asked = True
+                seq = self.seq
+                self.ros.compute_path(dict(self.goal), lambda path, planner: self._on_path(seq, path))
+            if self.phase in ('arming', 'driving'):
+                if not stack_up:
+                    self._finish('stopped', 'The drive stack stopped')
+                elif self.holder and now - self.holder['beat'] > self.deadman_s:
+                    self._finish('stopped', f"Lost contact with {self.holder['name']}")
+                elif (self.phase == 'driving' and gate is not None and not gate.get('armed')
+                      and self.armed_at is not None and now - self.armed_at > 1.0):
+                    self._finish('stopped', 'Safety gate: ' + str(gate.get('reason') or 'disarmed'))
+                elif self.phase == 'driving' and now - self.started > self.time_limit_s:
+                    self._finish('timeout', f'No arrival within {self.time_limit_s:.0f} s')
+            if self.phase in ('planning', 'preview') and not stack_up:
+                self._reset_goal('idle')
+
+    def _run(self, action, args, client, name, now, pose, stack_up, simulated, dry_run):
+        self.notice = None
+        if action == 'stop':
+            if self.phase in ('arming', 'driving'):
+                self._finish('stopped', f'Stopped from {name}')
+            else:
+                self.ros.arm(False, lambda ok, msg: None)   # also covers go_to.py / a terminal arm
+                if self.phase in ('planning', 'preview'):
+                    self._reset_goal('idle')
+            return
+        if action == 'home':
+            if pose:
+                self.home = [round(pose['x'], 3), round(pose['y'], 3)]
+            return
+        if action == 'dismiss':
+            if self.phase == 'result':
+                self._reset_goal('idle')
+            return
+        if action == 'cancel':
+            if self.phase in ('planning', 'preview'):
+                self._reset_goal('idle')
+            return
+        if action == 'preview':
+            if not stack_up or pose is None:
+                self.notice, self.notice_at = 'Start the driving stack first', time.monotonic()
+                return
+            if self.phase not in ('idle', 'preview', 'result', 'planning'):
+                self.notice, self.notice_at = 'Stop the current goal first', time.monotonic()
+                return
+            x, y = self._goal_point(args, pose)
+            if x is None:
+                self.notice, self.notice_at = 'Bad goal', time.monotonic()
+                return
+            self._reset_goal('planning')
+            self.seq += 1
+            self.goal = {'x': round(x, 3), 'y': round(y, 3),
+                         'yaw': math.atan2(y - pose['y'], x - pose['x'])}
+            self.ros.clear_costmaps()      # forget trails of people setting up (go_to.py default)
+            self.look_until, self.path_asked = now + self.look_s, False
+            return
+        if action == 'go':
+            if self.phase != 'preview':
+                self.notice, self.notice_at = 'Set a goal and wait for its path first', time.monotonic()
+                return
+            if simulated and not dry_run:
+                self.notice, self.notice_at = 'The LiDAR is simulated: only a dry run may drive', time.monotonic()
+                return
+            self.phase = 'arming'
+            self.holder = {'client': client, 'name': name, 'beat': now}
+            seq = self.seq
+            self.ros.arm(True, lambda ok, msg: self._on_armed(seq, ok, msg))
+
+    def _goal_point(self, args, pose):
+        try:
+            if args.get('home'):
+                return self.home
+            if 'ahead' in args:
+                a, left = float(args['ahead']), float(args.get('left', 0.0))
+                c, s = math.cos(pose['yaw']), math.sin(pose['yaw'])
+                return pose['x'] + a * c - left * s, pose['y'] + a * s + left * c
+            x, y = float(args['x']), float(args['y'])
+            return (x, y) if math.isfinite(x) and math.isfinite(y) else (None, None)
+        except (KeyError, TypeError, ValueError):
+            return None, None
+
+    # ---------- callbacks (ROS thread) ----------
+    def _on_path(self, seq, path):
+        with self.lock:
+            if seq != self.seq or self.phase != 'planning':
+                return
+            if path:
+                self.phase, self.preview = 'preview', path
+            else:
+                self._reset_goal('idle')
+                self.notice, self.notice_at = 'No path to that point', time.monotonic()
+
+    def _on_armed(self, seq, ok, msg):
+        with self.lock:
+            if seq != self.seq or self.phase != 'arming':
+                if ok:
+                    self.ros.arm(False, lambda *_: None)
+                return
+            if not ok:
+                self._finish('arm_failed', msg or 'The gate refused')
+                return
+            self.armed_at = self.started = time.monotonic()
+            self.phase = 'driving'
+            self.ros.send_goal(dict(self.goal),
+                               on_feedback=lambda fb: self._on_feedback(seq, fb),
+                               on_result=lambda outcome: self._on_result(seq, outcome),
+                               on_accept=lambda handle: self._on_accept(seq, handle))
+
+    def _on_accept(self, seq, handle):
+        with self.lock:
+            if seq != self.seq or self.phase != 'driving':
+                if handle is not None:
+                    self.ros.cancel(handle)
+                return
+            if handle is None:
+                self._finish('rejected', 'Nav2 rejected the goal')
+            else:
+                self.handle = handle
+
+    def _on_feedback(self, seq, fb):
+        with self.lock:
+            if seq == self.seq:
+                self.feedback = fb
+
+    def _on_result(self, seq, outcome):
+        with self.lock:
+            if seq == self.seq and self.phase == 'driving':
+                self.handle = None      # finished on its own: nothing to cancel
+                self._finish(outcome, '')
+
+    # ---------- internals (lock held) ----------
+    def _finish(self, outcome, detail):
+        if self.handle is not None:
+            self.ros.cancel(self.handle)
+        self.ros.arm(False, lambda ok, msg: None)
+        off = None
+        if self.goal and self.pose:
+            off = round(math.hypot(self.goal['x'] - self.pose['x'], self.goal['y'] - self.pose['y']), 2)
+        took = round(time.monotonic() - self.started, 1) if self.started else None
+        self.result = {'outcome': outcome, 'title': OUTCOME_TEXT.get(outcome, outcome), 'detail': detail,
+                       'off_m': off, 'seconds': took, 'recoveries': self.feedback.get('recoveries', 0),
+                       'by': self.holder['name'] if self.holder else None}
+        if self.goal:
+            self.past.append({'x': self.goal['x'], 'y': self.goal['y'], 'outcome': outcome})
+        goal, result = self.goal, self.result
+        self._reset_goal('result')
+        self.goal, self.result = goal, result
+        self.seq += 1           # late callbacks of this goal are ignored
+
+    def _reset_goal(self, phase):
+        self.phase = phase
+        self.goal, self.preview, self.handle, self.holder = None, [], None, None
+        self.started = self.armed_at = self.look_until = None
+        self.feedback, self.result = {}, None

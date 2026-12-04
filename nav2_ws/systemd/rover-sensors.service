@@ -1,0 +1,22 @@
+[Unit]
+Description=Rover sensors + browser page (http://<pi>:8090): IMU, LiDAR, filters. Cannot move the truck.
+Wants=NetworkManager.service
+After=NetworkManager.service systemd-udev-settle.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+SupplementaryGroups=dialout i2c video
+WorkingDirectory=@REPO@
+ExecStart=@REPO@/nav2_ws/systemd/rover-run.sh sensors
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=20
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

@@ -10,6 +10,7 @@ Publishes in the IMU frame with REP 103 conventions (what the EKF expects):
   linear_acceleration  m/s^2 including gravity
 The EKF (ekf.yaml) uses yaw (relative) and yaw rate only.
 """
+import json
 import math
 import struct
 import time
@@ -77,13 +78,15 @@ def main():
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Imu
+    from std_msgs.msg import String
 
     rclpy.init()
     node = Node('bno055')
     p = lambda name, default: node.declare_parameter(name, default).value  # noqa: E731
     frame, rate = p('frame_id', 'bno055'), float(p('rate', 50.0))
     bus = int(p('i2c_bus', 5))
-    imu = Bno055(bus, int(p('i2c_addr', 0x29)), int(p('operation_mode', 0x08)),
+    p_mode = int(p('operation_mode', 0x08))
+    imu = Bno055(bus, int(p('i2c_addr', 0x29)), p_mode,
                  int(p('axis_map_config', 0x06)), int(p('axis_map_sign', 0x04)))
     pub = node.create_publisher(Imu, p('topic', '/bno055/imu'), qos_profile_sensor_data)
     yaw_var = math.radians(float(p('yaw_stddev_deg', 1.0))) ** 2
@@ -112,7 +115,20 @@ def main():
         msg.linear_acceleration_covariance = [acc_var, 0.0, 0.0, 0.0, acc_var, 0.0, 0.0, 0.0, acc_var]
         pub.publish(msg)
 
+    status = node.create_publisher(String, p('status_topic', '/bno055/status'), 10)
+
+    def report():
+        """Once a second, for the browser view: calibration (0-3 each) and read errors so far."""
+        try:
+            sys_, gyro, accel, mag = imu.calibration()
+        except OSError:
+            return
+        status.publish(String(data=json.dumps(dict(
+            calibration=dict(system=sys_, gyro=gyro, accel=accel, mag=mag),
+            mode=int(p_mode), read_errors=errors['n']))))
+
     node.create_timer(1.0 / rate, tick)
+    node.create_timer(1.0, report)
     node.get_logger().info(f'BNO055 on i2c-{bus} publishing at {rate:.0f} Hz')
     try:
         rclpy.spin(node)

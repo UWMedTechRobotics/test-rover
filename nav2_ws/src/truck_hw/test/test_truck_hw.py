@@ -524,3 +524,151 @@ def test_remove_isolated_keeps_objects_drops_lone_points():
     post = np.c_[np.full(15, 1.2), np.full(15, 0.0), np.linspace(0.08, 0.5, 15)]
     assert len(remove_isolated(post)) >= 13                   # only its two end points may drop
     assert len(remove_isolated(np.zeros((0, 3)))) == 0
+
+
+def test_classify_obstacles_match_the_published_cloud():
+    """The LiDAR view's labels are the filter's own decision: OBSTACLE == the old pipeline."""
+    import numpy as np
+    from truck_hw.ground_filter import (FLOOR, HIGH, NOISE, OBSTACLE, classify, obstacles,
+                                        remove_isolated)
+    rng = np.random.default_rng(0)
+    plane = np.array([0.0, 0.0, -0.2])
+    floor = np.c_[rng.uniform(0.5, 4, 2000), rng.uniform(-1, 1, 2000), np.full(2000, -0.2)]
+    box = np.c_[rng.uniform(1.0, 1.2, 400), rng.uniform(-0.1, 0.1, 400), rng.uniform(-0.1, 0.1, 400)]
+    lone = np.array([[2.0, 0.5, 0.0], [3.0, -0.6, 0.05]])
+    high = np.c_[rng.uniform(0.5, 4, 50), rng.uniform(-1, 1, 50), np.full(50, 1.0)]
+    xyz = np.vstack([floor, box, lone, high])
+    labels = classify(xyz, plane, 0.07, 0.6)
+    old = remove_isolated(remove_isolated(obstacles(xyz, plane, 0.07, 0.6)))
+    assert np.array_equal(xyz[labels == OBSTACLE], old)
+    assert (labels[:2000] == FLOOR).all() and (labels[2000:2400] == OBSTACLE).all()
+    assert (labels[2400:2402] == NOISE).all() and (labels[2402:] == HIGH).all()
+
+
+def test_viz_health_ages_and_rates():
+    from truck_hw.truck_viz import Health
+    h = Health(window=2.0)
+    for t in (0.0, 0.5, 1.0, 1.5):
+        h.mark('imu', now=t)
+    snap = h.snapshot(['imu', 'lidar'], now=2.0)
+    assert snap['imu'] == {'age': 0.5, 'hz': 2.0}
+    assert snap['lidar'] == {'age': None, 'hz': 0.0}
+
+
+class FakeRos:
+    """Records what mission.Mission asks of ROS; the test answers by calling the stored callbacks."""
+
+    def __init__(self, path=((0.0, 0.0), (2.0, 0.0))):
+        self.path, self.arms, self.cancels, self.cleared = [list(p) for p in path], [], [], 0
+        self.goal_cbs = None
+
+    def clear_costmaps(self):
+        self.cleared += 1
+
+    def compute_path(self, goal, cb):
+        cb(self.path, 'GridBased')
+
+    def arm(self, value, cb):
+        self.arms.append(value)
+        cb(True, 'armed' if value else 'disarmed')
+
+    def send_goal(self, goal, on_feedback, on_result, on_accept):
+        self.goal_cbs = (on_feedback, on_result)
+        on_accept('handle')
+
+    def cancel(self, handle):
+        self.cancels.append(handle)
+
+
+HOT, AWAY = '10.42.0.23', '10.36.1.5'
+POSE = {'x': 0.0, 'y': 0.0, 'yaw': 0.0}
+
+
+def drive_to_preview(m, t=0.0):
+    assert m.command('preview', {'x': 2.0, 'y': 0.0}, 'me', 'iPhone', HOT)[0]
+    m.tick(t, POSE, {'armed': False}, True)
+    m.tick(t + 2.0, POSE, {'armed': False}, True)     # after the look time: path asked
+    assert m.phase == 'preview'
+
+
+def test_mission_only_the_hotspot_may_set_goals_but_anyone_may_stop():
+    from truck_hw.mission import Mission
+    m = Mission(FakeRos())
+    ok, msg = m.command('preview', {'x': 1, 'y': 0}, 'them', 'Mac', AWAY)
+    assert not ok and 'hotspot' in msg
+    assert m.command('stop', {}, 'them', 'Mac', AWAY)[0]
+
+
+def test_mission_full_goal_ends_disarmed_with_a_result():
+    from truck_hw.mission import Mission
+    ros = FakeRos()
+    m = Mission(ros)
+    drive_to_preview(m)
+    assert ros.cleared == 1 and m.preview == ros.path
+    m.command('go', {}, 'me', 'iPhone', HOT)
+    m.tick(3.0, POSE, {'armed': True}, True)
+    assert m.phase == 'driving' and ros.arms == [True]
+    m.command('beat', {}, 'me', 'iPhone', HOT)
+    ros.goal_cbs[1]('arrived')
+    assert m.phase == 'result' and m.result['outcome'] == 'arrived' and ros.arms[-1] is False
+    assert m.past[-1]['outcome'] == 'arrived'
+    m.command('dismiss', {}, 'me', 'iPhone', HOT)
+    m.tick(4.0, POSE, {'armed': False}, True)
+    assert m.phase == 'idle'
+
+
+def test_mission_deadman_cancels_and_disarms():
+    import time
+    from truck_hw.mission import Mission
+    ros = FakeRos()
+    m = Mission(ros, deadman_s=0.6)
+    drive_to_preview(m)
+    m.command('go', {}, 'me', 'iPhone', HOT)
+    now = time.monotonic()
+    m.tick(now, POSE, {'armed': True}, True)
+    assert m.phase == 'driving'
+    m.tick(now + 1.0, POSE, {'armed': True}, True)      # no beat for 1 s
+    assert m.phase == 'result' and 'Lost contact' in m.result['detail']
+    assert ros.cancels == ['handle'] and ros.arms[-1] is False
+
+
+def test_mission_gate_disarm_and_remote_stop_end_the_goal():
+    import time
+    from truck_hw.mission import Mission
+    for how in ('gate', 'stop'):
+        ros = FakeRos()
+        m = Mission(ros)
+        drive_to_preview(m)
+        m.command('go', {}, 'me', 'iPhone', HOT)
+        now = time.monotonic()
+        m.tick(now, POSE, {'armed': True}, True)
+        m.holder['beat'] = now + 10
+        if how == 'gate':
+            m.armed_at = now - 2
+            m.tick(now + 0.1, POSE, {'armed': False, 'reason': 'lidar_stale'}, True)
+            assert 'lidar_stale' in m.result['detail']
+        else:
+            m.command('stop', {}, 'them', 'Mac', AWAY)
+            m.tick(now + 0.1, POSE, {'armed': True}, True)
+            assert m.result['detail'] == 'Stopped from Mac'
+        assert m.phase == 'result' and ros.arms[-1] is False
+
+
+def test_mission_no_path_and_simulated_lidar_refusals():
+    from truck_hw.mission import Mission
+    m = Mission(FakeRos(path=()))
+    m.command('preview', {'ahead': 2.0}, 'me', 'iPhone', HOT)
+    m.tick(0.0, POSE, None, True)
+    m.tick(2.0, POSE, None, True)
+    assert m.phase == 'idle' and m.notice == 'No path to that point'
+    ros = FakeRos()
+    m = Mission(ros)
+    drive_to_preview(m)
+    m.command('go', {}, 'me', 'iPhone', HOT)
+    m.tick(3.0, POSE, None, True, simulated=True, dry_run=False)
+    assert m.phase == 'preview' and 'simulated' in m.notice and ros.arms == []
+
+
+def test_device_name():
+    from truck_hw.truck_viz import device_name
+    assert device_name('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)', '10.42.0.23') == 'iPhone · .23'

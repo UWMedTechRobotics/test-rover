@@ -1,0 +1,18 @@
+[Unit]
+Description=Rover drive layer, real DAC: CAN MOVE THE TRUCK once armed. Started from the browser page; comes up DISARMED.
+# Needs the sensors layer; stops with it. Only one drive layer at a time.
+BindsTo=rover-sensors.service
+After=rover-sensors.service
+Conflicts=rover-drive-dryrun.service
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+SupplementaryGroups=dialout i2c video
+WorkingDirectory=@REPO@
+ExecStart=@REPO@/nav2_ws/systemd/rover-run.sh drive real
+# Ctrl+C semantics: the pot driver writes neutral on the way out
+KillSignal=SIGINT
+TimeoutStopSec=25
+Environment=PYTHONUNBUFFERED=1

@@ -3,6 +3,11 @@
     ros2 launch truck_hw real.launch.py                 # backend from truck_hw.yaml
     ros2 launch truck_hw real.launch.py backend:=mock   # everything except moving the truck
 
+Two layers, so the browser page can stay up while driving starts and stops:
+    part:=sensors   IMU, LiDAR, filters, browser view (sensors.launch.py: what runs at boot)
+    part:=drive     localization, Nav2, gate, pot driver (drive.launch.py: the page's Start button)
+    part:=all       both (default)
+
 Starts the Seyond driver too (source its workspace first; start_lidar:=false without it). DISARMED.
 """
 import math
@@ -89,11 +94,7 @@ def launch_setup(context):
     imu, lidar = hw['imu'], hw['lidar']
     reverse = value('reverse').lower() == 'true'
 
-    actions = [
-        Node(package='robot_state_publisher', executable='robot_state_publisher', output='log',
-             parameters=[{'robot_description': urdf}]),
-        Node(package='tf2_ros', executable='static_transform_publisher', output='log',
-             arguments=['--frame-id', 'map', '--child-frame-id', 'odom']),
+    sensors = [
         Node(package='truck_hw', executable='bno055_i2c', name='bno055', output='screen',
              condition=IfCondition(LaunchConfiguration('start_imu')),
              parameters=[{'frame_id': cfg['bno055']['frame_id'], 'topic': cfg['bno055']['imu_topic'],
@@ -103,13 +104,20 @@ def launch_setup(context):
                           'operation_mode': int(imu['operation_mode']),
                           'rate': float(imu['rate'])}]),
         # Humble: seyond_mapping's driver (source ~/lidar/inno-lidar-sdk/ros2_mapping_ws first).
+        # It exits when the sensor is unplugged; lidar_respawn:=true retries every 3 s (sensors layer).
         Node(package='seyond_mapping', executable='seyond_pointcloud_node', output='screen',
              condition=IfCondition(LaunchConfiguration('start_lidar')),
+             respawn=value('lidar_respawn').lower() == 'true', respawn_delay=3.0,
              parameters=[value('seyond_config')],
              remappings=[('points', lidar['input_topic'])]),
         Node(package='truck_hw', executable='lidar_adapter', output='screen',
              parameters=[{'input_topic': lidar['input_topic'], 'axes': lidar['axes'],
                           'restamp': bool(lidar['restamp'])}]),
+        # Synthetic scene for the browser view until the real LiDAR publishes (sensors layer only)
+        Node(package='truck_hw', executable='fake_lidar', output='screen',
+             condition=IfCondition(LaunchConfiguration('fake_lidar')),
+             parameters=[{**mount, 'box_min': box_min.tolist(), 'box_max': box_max.tolist(),
+                          'real_topic': lidar['input_topic']}]),
         Node(package='truck_sim', executable='cloud_filter', output='screen',
              parameters=[{'enabled': bool(cfg['self_filter']['enabled']), **mount,
                           'box_min': box_min.tolist(), 'box_max': box_max.tolist()}]),
@@ -120,11 +128,20 @@ def launch_setup(context):
                           'output_topic': cfg.get('costmap', {}).get('obstacle_topic') or '/lidar/obstacles',
                           'min_height': float(cfg.get('costmap', {}).get('min_obstacle_height', 0.07)),
                           'max_height': 0.6}]),
-        # Live browser view (read-only): http://<pi>:8090
+        # Browser view and mission control: http://<pi>:8090
         Node(package='truck_hw', executable='truck_viz', output='log',
              condition=IfCondition(LaunchConfiguration('viz')),
              parameters=[{**mount, 'outline': [float(v) for v in truck_outline(cfg)],
-                          'obstacle_topic': cfg.get('costmap', {}).get('obstacle_topic') or '/lidar/points'}]),
+                          'obstacle_topic': cfg.get('costmap', {}).get('obstacle_topic') or '/lidar/points',
+                          'box_min': box_min.tolist(), 'box_max': box_max.tolist(),
+                          'imu_topic': cfg['bno055']['imu_topic'],
+                          'reverse': reverse, 'max_speed': float(value('max_speed'))}]),
+    ]
+    drive = [
+        Node(package='robot_state_publisher', executable='robot_state_publisher', output='log',
+             parameters=[{'robot_description': urdf}]),
+        Node(package='tf2_ros', executable='static_transform_publisher', output='log',
+             arguments=['--frame-id', 'map', '--child-frame-id', 'odom']),
         Node(package='truck_sim', executable='lidar_odometry', output='screen',
              parameters=[os.path.join(sim, 'config', 'lidar_odometry.yaml'), mount]),
         Node(package='robot_localization', executable='ekf_node', name='ekf_filter_node',
@@ -145,9 +162,9 @@ def launch_setup(context):
             for key, file in (('default_nav_to_pose_bt_xml', f'to_pose{suffix}.xml'),
                               ('default_nav_through_poses_bt_xml', f'through_poses{suffix}.xml')):
                 overrides[key] = os.path.join(sim, 'behavior_trees', file)
-        actions.append(Node(package=package, executable=name, name=name, output='log',
+        drive.append(Node(package=package, executable=name, name=name, output='log',
                             parameters=[nav2, overrides], remappings=[('cmd_vel', '/nav/cmd_vel')]))
-    actions += [
+    drive += [
         Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
              name='lifecycle_manager_truck', output='screen', parameters=[{
                  'autostart': True, 'bond_timeout': 10.0,
@@ -165,7 +182,10 @@ def launch_setup(context):
                           'wheelbase': float(cfg['wheels']['wheelbase']),
                           'max_steering_deg': float(cfg['steering']['max_angle_deg'])}]),
     ]
-    return actions
+    part = value('part')
+    if part not in ('all', 'sensors', 'drive'):
+        raise ValueError(f'part must be all, sensors or drive, not {part!r}')
+    return (sensors if part != 'drive' else []) + (drive if part != 'sensors' else [])
 
 
 def generate_launch_description():
@@ -185,5 +205,10 @@ def generate_launch_description():
         DeclareLaunchArgument('max_speed', default_value='0.3', description='Gate speed cap, m/s'),
         # Reversing is blind (no LiDAR behind) and the remote's reverse behaviour is unmeasured.
         DeclareLaunchArgument('reverse', default_value='false'),
+        DeclareLaunchArgument('part', default_value='all', description='all, sensors or drive'),
+        DeclareLaunchArgument('fake_lidar', default_value='false',
+                              description='Synthetic LiDAR scene until the real one publishes (view only)'),
+        DeclareLaunchArgument('lidar_respawn', default_value='false',
+                              description='Restart the LiDAR driver every 3 s while the sensor is missing'),
         OpaqueFunction(function=launch_setup),
     ])
