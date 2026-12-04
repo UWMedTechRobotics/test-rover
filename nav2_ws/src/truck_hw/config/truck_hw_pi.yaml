@@ -98,3 +98,16 @@ imu:                        # truck_hw bno055_i2c (Humble; the Jazzy apt driver 
   # Heading starts at 0, which is what the EKF uses (imu0_relative). 0x0C = NDOF with magnetometer.
   operation_mode: 0x08
   rate: 50
+
+camera:                     # truck_hw camera_node (ros2 launch ... start_camera:=true)
+  # Arducam UC-684 USB camera (Sony IMX291, 2 MP, wide-angle M12 lens), the same model as the boat.
+  # /dev/mtr_camera comes from config/99-mtr-camera.rules (see docs/ORANGE_PI.md); without the rule,
+  # use the camera's /dev/videoN (v4l2-ctl --list-devices).
+  device: /dev/mtr_camera
+  width: 1280               # MJPEG mode; CHECK the modes with v4l2-ctl --list-formats-ext
+  height: 720
+  fps: 30.0
+  frame_id: camera_optical_frame
+  topic: /camera/image_raw
+  web_port: 8081            # live view: http://<pi-ip>:8081 (8090 is truck_viz)
+  web_rotation_deg: 0       # turn the browser view if the camera is mounted sideways or upside down

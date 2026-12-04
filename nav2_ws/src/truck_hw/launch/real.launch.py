@@ -2,6 +2,7 @@
 
     ros2 launch truck_hw real.launch.py                 # backend from truck_hw.yaml
     ros2 launch truck_hw real.launch.py backend:=mock   # everything except moving the truck
+    ros2 launch truck_hw real.launch.py start_camera:=true   # also the Arducam camera (port 8081)
 
 Two layers, so the browser page can stay up while driving starts and stops:
     part:=sensors   IMU, LiDAR, filters, browser view (sensors.launch.py: what runs at boot)
@@ -96,6 +97,7 @@ def launch_setup(context):
     x_min, x_max, half_width = truck_outline(cfg)
     pad = 0.01
     imu, lidar = hw['imu'], hw['lidar']
+    camera = hw.get('camera') or {}
     reverse = value('reverse').lower() == 'true'
 
     sensors = [
@@ -132,6 +134,19 @@ def launch_setup(context):
                           'output_topic': cfg.get('costmap', {}).get('obstacle_topic') or '/lidar/obstacles',
                           'min_height': float(cfg.get('costmap', {}).get('min_obstacle_height', 0.07)),
                           'max_height': 0.6}]),
+        # Arducam UC-684 (USB): images on /camera/image_raw, live view on http://<pi>:8081.
+        # Off by default until tested on the truck (start_camera:=true). The LiDAR path does not
+        # depend on it: if the camera or this node fails, the truck drives exactly as before.
+        Node(package='truck_hw', executable='camera_node', name='camera_node', output='screen',
+             condition=IfCondition(LaunchConfiguration('start_camera')),
+             parameters=[{'device': str(camera.get('device', '/dev/mtr_camera')),
+                          'width': int(camera.get('width', 1280)),
+                          'height': int(camera.get('height', 720)),
+                          'fps': float(camera.get('fps', 30.0)),
+                          'frame_id': str(camera.get('frame_id', 'camera_optical_frame')),
+                          'topic': str(camera.get('topic', '/camera/image_raw')),
+                          'web_port': int(camera.get('web_port', 8081)),
+                          'web_rotation_deg': int(camera.get('web_rotation_deg', 0))}]),
         # Browser view and mission control: http://<pi>:8090
         Node(package='truck_hw', executable='truck_viz', output='log',
              condition=IfCondition(LaunchConfiguration('viz')),
@@ -209,6 +224,8 @@ def generate_launch_description():
         DeclareLaunchArgument('backend', default_value='', description='Override dac.backend, e.g. mock'),
         DeclareLaunchArgument('start_imu', default_value='true'),
         DeclareLaunchArgument('start_lidar', default_value='true'),
+        DeclareLaunchArgument('start_camera', default_value='false',
+                              description='Arducam camera node: /camera/image_raw and live view on port 8081'),
         DeclareLaunchArgument('viz', default_value='true', description='Browser view on port 8090'),
         DeclareLaunchArgument('seyond_config', default_value=os.path.join(hw, 'seyond.yaml')),
         DeclareLaunchArgument('max_speed', default_value='0.4', description='Gate speed cap, m/s'),
