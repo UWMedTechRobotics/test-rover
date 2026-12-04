@@ -3,6 +3,7 @@
     ros2 launch truck_hw real.launch.py                 # backend from truck_hw.yaml
     ros2 launch truck_hw real.launch.py backend:=mock   # everything except moving the truck
     ros2 launch truck_hw real.launch.py start_camera:=true   # also the Arducam camera (port 8081)
+    ros2 launch truck_hw real.launch.py start_camera:=true start_yolo:=true   # + YOLO boxes (8082)
 
 Two layers, so the browser page can stay up while driving starts and stops:
     part:=sensors   IMU, LiDAR, filters, browser view (sensors.launch.py: what runs at boot)
@@ -98,6 +99,7 @@ def launch_setup(context):
     pad = 0.01
     imu, lidar = hw['imu'], hw['lidar']
     camera = hw.get('camera') or {}
+    yolo = hw.get('yolo') or {}
     reverse = value('reverse').lower() == 'true'
 
     sensors = [
@@ -147,6 +149,19 @@ def launch_setup(context):
                           'topic': str(camera.get('topic', '/camera/image_raw')),
                           'web_port': int(camera.get('web_port', 8081)),
                           'web_rotation_deg': int(camera.get('web_rotation_deg', 0))}]),
+        # YOLO on the camera images -> /camera/detections (stamped with each image's time), and a
+        # live view with the boxes on http://<pi>:8082. Needs start_camera:=true. Off by default;
+        # like the camera, nothing in the LiDAR / Nav2 / gate path reads it.
+        Node(package='truck_hw', executable='yolo_node', name='yolo_node', output='screen',
+             condition=IfCondition(LaunchConfiguration('start_yolo')),
+             parameters=[{'model': str(yolo.get('model', 'yolo26n.pt')),
+                          'image_topic': str(camera.get('topic', '/camera/image_raw')),
+                          'detections_topic': str(yolo.get('detections_topic', '/camera/detections')),
+                          'imgsz': int(yolo.get('imgsz', 640)),
+                          'conf': float(yolo.get('conf', 0.25)),
+                          'classes': [int(c) for c in yolo.get('classes', [0])] or [-1],
+                          'max_rate': float(yolo.get('max_rate', 15.0)),
+                          'web_port': int(yolo.get('web_port', 8082))}]),
         # Browser view and mission control: http://<pi>:8090
         Node(package='truck_hw', executable='truck_viz', output='log',
              condition=IfCondition(LaunchConfiguration('viz')),
@@ -226,6 +241,8 @@ def generate_launch_description():
         DeclareLaunchArgument('start_lidar', default_value='true'),
         DeclareLaunchArgument('start_camera', default_value='false',
                               description='Arducam camera node: /camera/image_raw and live view on port 8081'),
+        DeclareLaunchArgument('start_yolo', default_value='false',
+                              description='YOLO on the camera: /camera/detections and boxes on port 8082'),
         DeclareLaunchArgument('viz', default_value='true', description='Browser view on port 8090'),
         DeclareLaunchArgument('seyond_config', default_value=os.path.join(hw, 'seyond.yaml')),
         DeclareLaunchArgument('max_speed', default_value='0.4', description='Gate speed cap, m/s'),

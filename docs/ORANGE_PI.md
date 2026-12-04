@@ -58,12 +58,53 @@ ros2 launch truck_hw real.launch.py max_speed:=0.35          # real DAC; starts 
 - **Live 3D view:** `http://<pi-ip>:8090` (LiDAR, obstacle map, planned path, gate state)
 - **Camera** (add `start_camera:=true` to the launch command): live view at `http://<pi-ip>:8081`,
   images on `/camera/image_raw` (check with `ros2 topic hz /camera/image_raw`, about 30 Hz)
+- **YOLO** (add `start_camera:=true start_yolo:=true`): boxes drawn on the camera at
+  `http://<pi-ip>:8082`, results on `/camera/detections` (`ros2 topic echo /camera/detections`).
+  Set up once: see [YOLO on the Orange Pi](#yolo-on-the-orange-pi)
 - **Preview a plan (nothing moves):** `python3 nav2_ws/plan_preview.py 3.0 --clear`
 - **Drive to a point** (m ahead, m left of the truck): `python3 nav2_ws/go_to.py 3.5`
   - stand **behind** the truck; Ctrl+C cancels and disarms
   - if the script is killed (not Ctrl+C) Nav2 keeps driving: emergency stop with
     `ros2 service call /nav/arm std_srvs/srv/SetBool '{data: false}'` or the truck's power switch
 - **Obstacle stop test:** `python3 nav2_ws/obstacle_stop_test.py --speed 0.3`
+
+## YOLO on the Orange Pi
+
+`yolo_node` runs YOLO on the camera images and publishes `/camera/detections`
+(`vision_msgs/Detection2DArray`, stamped with each image's capture time). It needs the camera node
+running. If the model fails to load, it logs why and publishes nothing; the truck drives as before.
+
+**1. CPU first (simplest).** Copy a model to the Pi and install Ultralytics:
+
+```bash
+sudo apt-get install -y ros-humble-vision-msgs
+mkdir -p ~/models          # copy yolo26n.pt here from a laptop (scp), the Pi's hotspot has no internet
+pip install --user ultralytics
+# If that upgrades numpy and breaks other ROS Python packages, install it in a venv created with
+# --system-site-packages instead and start the node from that venv.
+cd ~/test-rover/nav2_ws && colcon build --base-paths src --symlink-install --packages-select truck_hw
+source install/setup.bash
+ros2 run truck_hw camera_node                                    # terminal 1
+ros2 run truck_hw yolo_node --ros-args -p model:=$HOME/models/yolo26n.pt   # terminal 2
+```
+
+Open `http://<pi-ip>:8082`: the status line shows FPS and milliseconds per frame. On the CPU expect
+a few frames per second.
+
+**2. NPU (the goal in #4: 15+ fps without loading the CPU).** Export the model to RKNN on an x86
+Linux machine (Google Colab works; Rockchip's converter does not run on the Pi), copy the folder to
+the Pi, and point `yolo.model` in `truck_hw_pi.yaml` at it:
+
+```bash
+# on Colab / x86 Linux
+pip install ultralytics
+yolo export model=yolo26n.pt format=rknn name=rk3588     # -> yolo26n_rknn_model/
+# on the Pi: Rockchip's runtime, from github.com/airockchip/rknn-toolkit2 (rknn-toolkit-lite2 wheel
+# for Python 3.10 + librknnrt.so), then:
+ros2 run truck_hw yolo_node --ros-args -p model:=$HOME/models/yolo26n_rknn_model
+```
+
+Not yet tested on the truck: whether the RKNN export works for YOLO26 and what FPS the NPU reaches.
 
 ## Known limits (see `IMPROVEMENTS.md`)
 
