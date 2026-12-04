@@ -152,9 +152,14 @@ class SpeedControl:
         cap = self.max_forward if sign > 0 else self.max_reverse
         error = abs(target) - measured * sign
         raw = self.feedforward * abs(target) + self.kp * error + self.integral
-        # Anti-windup: integrate only if driving, and not further into the cap.
-        if driving and not (raw >= cap and error > 0):
-            self.integral = clamp(self.integral + self.ki * error * dt, -self.integral_limit,
+        # Anti-windup: integrate only if driving, and not further into the cap. While standing the
+        # breakaway floor does the starting: an integral built then overshot to 0.51 m/s for a
+        # 0.40 target (overspeed latch, 2026-12-04). Above the target it drains 5x faster: at
+        # ki 0.05 it took ~20 s to give back 0.1 of effort, so the cap was the only limit.
+        standing = self.breakaway > 0 and abs(measured) < self.stall_speed
+        if driving and not standing and not (raw >= cap and error > 0):
+            rate = self.ki * (5.0 if error < 0 else 1.0)
+            self.integral = clamp(self.integral + rate * error * dt, -self.integral_limit,
                                   self.integral_limit)
         wanted = clamp(raw, 0.0, cap)
         if self.breakaway > 0 and abs(measured) < self.stall_speed:

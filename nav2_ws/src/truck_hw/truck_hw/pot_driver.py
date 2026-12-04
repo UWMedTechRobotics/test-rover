@@ -66,6 +66,7 @@ class PotDriver(Node):
         self.dac = open_dac(cfg['dac'], bool(cfg.get('calibrated')))
         self.backend = str(cfg['dac']['backend'])
         self.last_reason = None
+        self.speed_logged = 0.0
         self.heartbeat = Heartbeat(self.safety['heartbeat_chip'], self.safety['heartbeat_line'])
         self.write_neutral()
         self.status = self.create_publisher(String, '/truck_hw/status', 10)
@@ -137,6 +138,10 @@ class PotDriver(Node):
             else:
                 self.get_logger().info(text)
             self.last_reason = shown
+        if not reason and now - self.speed_logged >= 1.0:   # driving: 1 line/s to tune speed from
+            self.speed_logged = now
+            self.get_logger().info(f'speed: target {v:.2f}, measured {self.measured:.2f}, '
+                                   f'effort {effort:.3f}, integral {self.speed.integral:.3f}')
         self.positions.publish(Float32MultiArray(data=[steering, throttle]))
         self.status.publish(String(data=json.dumps(dict(
             reason=reason or 'driving', target=round(v, 3), measured=round(self.measured, 3),

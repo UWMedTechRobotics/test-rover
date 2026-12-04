@@ -813,3 +813,20 @@ def test_no_logger_call_site_switches_severity():
         if name.endswith('.py'):
             with open(os.path.join(pkg, name)) as f:
                 assert not pattern.search(f.read()), f'{name}: one logger call site with two severities'
+
+
+def test_speed_integral_frozen_while_standing_and_drains_fast_above_target():
+    """2026-12-04: integral built while standing + slow unwinding -> 0.51 m/s for a 0.40 target."""
+    from truck_hw.actuator import SpeedControl
+    sc = SpeedControl(_pi_speed_control())
+    for _ in range(100):                       # 2 s asked for 0.4 m/s, wheels not turning yet
+        sc.step(0.4, 0.0, 0.02)
+    assert sc.integral == 0.0 and sc.fault == ''
+    sc.integral = 0.05
+    for _ in range(50):                        # 1 s at 0.1 m/s too fast
+        sc.step(0.4, 0.5 - 0.001, 0.02)
+    assert sc.integral < 0.05 - 0.02           # ki 0.05 x 5 x 0.1 x 1 s = 0.025 drained
+
+
+def test_pi_cap_below_the_speed_that_tripped_overspeed():
+    assert _pi_speed_control()['max_forward'] <= 0.09 < 0.10       # 0.10 reached 0.51 m/s on 2026-12-04

@@ -61,7 +61,8 @@ speed_control:
   integral_limit: 0.20
   # 2026-12-04: 0.076 (20 % throttle, 1.85 V) -> 0.10 (~22 %, 1.88 V) for the 0.4 m/s top speed.
   # 25 % (effort 0.134) reached 0.47 m/s, near the 0.5 overspeed latch: stay well below that.
-  max_forward: 0.10
+  # 2026-12-04, later: 0.10 drove it to 0.51 m/s (overspeed latch) on a full battery: 0.09.
+  max_forward: 0.09
   max_reverse: 0.077        # = 25 % reverse in car_control.py terms (1.33 V)
   rise_rate: 0.6            # fraction per s (falling is immediate)
   overspeed: 0.50           # m/s measured (EKF) -> neutral, latched. Keep below 0.6: the LiDAR odometry
