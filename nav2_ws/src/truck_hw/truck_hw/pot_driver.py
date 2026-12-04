@@ -65,6 +65,7 @@ class PotDriver(Node):
         self.driving, self.last, self.dac_errors = False, time.monotonic(), 0
         self.dac = open_dac(cfg['dac'], bool(cfg.get('calibrated')))
         self.backend = str(cfg['dac']['backend'])
+        self.last_reason = None
         self.heartbeat = Heartbeat(self.safety['heartbeat_chip'], self.safety['heartbeat_line'])
         self.write_neutral()
         self.status = self.create_publisher(String, '/truck_hw/status', 10)
@@ -126,6 +127,11 @@ class PotDriver(Node):
             reason = 'DAC write failed'
             self.get_logger().error(f'DAC write failed ({self.dac_errors}): {error}',
                                     throttle_duration_sec=1.0)
+        shown = reason or 'driving'
+        if shown != self.last_reason:   # transitions only: a stall or overspeed lands in the journal
+            log = self.get_logger().warn if shown in ('stalled', 'overspeed') else self.get_logger().info
+            log(f'{shown} (target {v:.2f} m/s, measured {self.measured:.2f}, effort {effort:.3f})')
+            self.last_reason = shown
         self.positions.publish(Float32MultiArray(data=[steering, throttle]))
         self.status.publish(String(data=json.dumps(dict(
             reason=reason or 'driving', target=round(v, 3), measured=round(self.measured, 3),

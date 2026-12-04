@@ -15,7 +15,8 @@
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--t1);font:14px/1.45 var(--font);
   -webkit-font-smoothing:antialiased;overflow:hidden;letter-spacing:-.005em}
-canvas{display:block;outline:none}
+canvas{display:block;outline:none;touch-action:none}
+canvas.grab{cursor:grabbing}
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;padding:0}
 button:disabled{cursor:default}
 .num{font-variant-numeric:tabular-nums}
@@ -55,6 +56,15 @@ button:disabled{cursor:default}
   width:min(440px,calc(100vw - 24px));border-radius:var(--r-sheet);padding:18px 20px 18px;z-index:5;
   box-shadow:0 20px 60px rgba(0,0,0,.45)}
 #sheet .in{animation:rise .22s var(--ease)}
+/* while driving the sheet shrinks to one low bar: the truck and its path stay in view */
+#sheet.compact{width:min(640px,calc(100vw - 24px));padding:10px 10px 10px 18px;border-radius:16px}
+.drivebar{display:flex;align-items:center;gap:22px}
+.drivebar .eyebrow{font-size:9.5px}
+.drivebar .metrics{margin-top:3px;gap:20px}
+.drivebar .metric b{font-size:18px;letter-spacing:-.02em}
+.drivebar .metric b small{font-size:11.5px}
+.drivebar .metric span{font-size:10.5px}
+.drivebar .btn.stop{width:auto;height:46px;padding:0 28px;margin-left:auto;flex:none}
 @keyframes rise{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
 .eyebrow{font-size:10.5px;font-weight:600;letter-spacing:.11em;text-transform:uppercase;color:var(--t3);display:flex;align-items:center;gap:8px}
 .eyebrow .tag{letter-spacing:.06em;color:var(--warn);background:rgba(242,181,68,.12);padding:2px 7px;border-radius:6px}
@@ -103,6 +113,9 @@ button:disabled{cursor:default}
 #cam button:hover{color:var(--t1);background:rgba(255,255,255,.05)}
 #cam button.on{color:var(--accent)}
 #cam button+button{border-top:1px solid var(--hair)}
+#recenter{position:fixed;right:68px;bottom:max(16px,env(safe-area-inset-bottom));z-index:4;height:40px;padding:0 14px 0 11px;border-radius:12px;
+  display:flex;align-items:center;gap:7px;font-size:13px;font-weight:560;color:var(--t1);animation:rise .2s var(--ease)}
+#recenter svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round}
 #cam svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 
 /* ---------- dialog / toast ---------- */
@@ -128,6 +141,7 @@ button:disabled{cursor:default}
 #offline b{display:block;font-weight:600} #offline span{color:var(--t2);font-size:13px}
 
 @media (max-width:720px){
+  .drivebar{gap:12px} .drivebar .metrics{gap:14px} .drivebar .m-opt{display:none} #recenter{bottom:calc(max(16px,env(safe-area-inset-bottom)) + 0px);right:auto;left:12px}
   #top{gap:10px} #mark span{display:none} #simchip span{display:none}
   #legend{display:none} #cam{bottom:auto;top:calc(max(14px,env(safe-area-inset-top)) + 52px)}
   #sys{left:12px;right:12px;width:auto}
@@ -165,6 +179,8 @@ button:disabled{cursor:default}
   <button id="zout" title="Zoom out"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
 </div>
 
+<button id="recenter" class="glass" hidden title="Follow the rover again">
+  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4"/></svg>Recenter</button>
 <div id="sheet" class="glass"><div class="in"></div></div>
 <div id="toast" class="glass"></div>
 <div id="offline" class="glass" hidden><b>No connection to the rover</b><span>Retrying…</span></div>
@@ -373,12 +389,19 @@ function legend(){
 }
 legend(); layers();
 
-// ---------- camera ----------
+// ---------- camera: follows the rover; drag to pan, right-drag / two fingers to rotate ----------
 let top=false, dist=1.7;
+const pan={x:0,y:0};      // map-frame offset of the view from the rover (follows it)
+let orb=0;                // extra heading of the view (rad)
+let snap=false;           // while dragging: no smoothing, so the ground stays under the finger
+const following=()=>Math.hypot(pan.x,pan.y)<0.02&&Math.abs(orb)<0.01;
+$('recenter').onclick=()=>{pan.x=pan.y=0; orb=0;};
 $('camView').onclick=()=>{top=!top; $('camView').classList.toggle('on',top); $('camView').title=top?'Chase view':'Top view';};
 $('zin').onclick=()=>dist=Math.max(0.6,dist/1.25);
 $('zout').onclick=()=>dist=Math.min(7,dist*1.25);
-renderer.domElement.addEventListener('wheel',e=>{e.preventDefault(); dist=Math.max(0.6,Math.min(7,dist*(e.deltaY<0?1/1.1:1.1)));},{passive:false});
+const zoom=k=>dist=Math.max(0.6,Math.min(9,dist*k));
+renderer.domElement.addEventListener('wheel',e=>{e.preventDefault(); zoom(e.deltaY<0?1/1.1:1.1);},{passive:false});
+renderer.domElement.addEventListener('contextmenu',e=>e.preventDefault());
 const camPos=new THREE.Vector3(-2,1.5,0), camTgt=new THREE.Vector3();
 
 // ---------- tap the ground to set a goal ----------
@@ -394,20 +417,50 @@ function goalsAllowed(){
   const m=S.mission, st=S.stack.state;
   return (st==='up'||st==='external') && ['idle','preview','result'].includes(m.phase);
 }
-let down=null;
-renderer.domElement.addEventListener('pointerdown',e=>{down={x:e.clientX,y:e.clientY};});
-renderer.domElement.addEventListener('pointermove',e=>{
-  const ok=goalsAllowed() && S.mission.you_may_drive && e.pointerType==='mouse';
-  const p=ok&&groundAt(e); ghost.visible=!!p; if(p) ghost.position.set(p.x,0.004,-p.y);
-  renderer.domElement.style.cursor=ok?'crosshair':'';
+// One pointer: a tap sets a goal; a drag pans (or rotates with the right button / Ctrl / Shift).
+// Two pointers: pinch zooms, twist rotates. Moving more than 6 px makes it a drag, never a goal.
+const cv=renderer.domElement, ptrs=new Map();
+let gesture=null;   // {mode, moved, sx, sy, lx, ly} or {mode:'two', d, a}
+const two=()=>{const [a,b]=[...ptrs.values()]; return {d:Math.hypot(b.x-a.x,b.y-a.y), a:Math.atan2(b.y-a.y,b.x-a.x)};};
+cv.addEventListener('pointerdown',e=>{
+  try{cv.setPointerCapture(e.pointerId);}catch(_){}   // keeps the drag when the pointer leaves the canvas
+  ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(ptrs.size===1) gesture={mode:(e.button===2||e.ctrlKey||e.shiftKey)?'rotate':'pan',moved:false,sx:e.clientX,sy:e.clientY,lx:e.clientX,ly:e.clientY};
+  else if(ptrs.size===2) gesture={mode:'two',moved:true,...two()};
 });
-renderer.domElement.addEventListener('pointerleave',()=>ghost.visible=false);
-renderer.domElement.addEventListener('pointerup',e=>{
-  if(!down||Math.hypot(e.clientX-down.x,e.clientY-down.y)>6) return; down=null;
-  if(!goalsAllowed()) return;
+cv.addEventListener('pointermove',e=>{
+  const ok=goalsAllowed()&&S.mission.you_may_drive&&e.pointerType==='mouse'&&!ptrs.size;
+  const p=ok&&groundAt(e); ghost.visible=!!p; if(p) ghost.position.set(p.x,0.004,-p.y);
+  cv.style.cursor=ptrs.size?'':ok?'crosshair':'grab';
+  if(!ptrs.has(e.pointerId)||!gesture) return;
+  ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(gesture.mode==='two'&&ptrs.size===2){
+    const t=two(); zoom(gesture.d/Math.max(t.d,1)); orb-=t.a-gesture.a; Object.assign(gesture,t); return;
+  }
+  if(!gesture.moved&&Math.hypot(e.clientX-gesture.sx,e.clientY-gesture.sy)<=6) return;
+  gesture.moved=true; snap=true; cv.classList.add('grab');
+  if(gesture.mode==='rotate') orb-=(e.clientX-gesture.lx)*0.006;
+  else if(top){ // top view: keep the ground point under the pointer (no horizon to fling into)
+    const a=groundAt({clientX:gesture.lx,clientY:gesture.ly}), b=groundAt(e);
+    if(a&&b){pan.x+=a.x-b.x; pan.y+=a.y-b.y;}
+  } else { // chase view: near the horizon a pixel is metres of ground, so pan a fixed m/px instead
+    const h=(S&&S.pose?S.pose.yaw:0)+orb, sc=0.0032*dist, dx=e.clientX-gesture.lx, dy=e.clientY-gesture.ly;
+    pan.x+=Math.cos(h)*dy*sc-Math.sin(h)*dx*sc; pan.y+=Math.sin(h)*dy*sc+Math.cos(h)*dx*sc;
+  }
+  const r=Math.hypot(pan.x,pan.y); if(r>20){pan.x*=20/r; pan.y*=20/r;}
+  gesture.lx=e.clientX; gesture.ly=e.clientY;
+});
+const release=e=>{
+  const g=gesture, wasTap=g&&ptrs.size===1&&!g.moved&&g.mode==='pan'&&e.type==='pointerup';
+  ptrs.delete(e.pointerId);
+  if(!ptrs.size){gesture=null; snap=false; cv.classList.remove('grab');}
+  else if(ptrs.size===1&&g&&g.mode==='two'){const [q]=[...ptrs.values()]; gesture={mode:'pan',moved:true,sx:q.x,sy:q.y,lx:q.x,ly:q.y};}
+  if(!wasTap||!goalsAllowed()) return;
   if(!S.mission.you_may_drive){toast("Join the rover's hotspot to set goals"); return;}
   const p=groundAt(e); if(p) mission('preview',{x:+p.x.toFixed(3),y:+p.y.toFixed(3)});
-});
+};
+cv.addEventListener('pointerup',release); cv.addEventListener('pointercancel',release);
+cv.addEventListener('pointerleave',()=>{if(!ptrs.size) ghost.visible=false;});
 
 // ---------- data ----------
 let S=null, lastOk=0;
@@ -467,11 +520,13 @@ function frame(t){
     truck.position.copy(W(x,y)); truck.rotation.y=yaw;
     grid.position.set(Math.round(x),0,Math.round(-y));
     band.position.copy(W(x,y,(S.ground&&S.ground.min_height)||0.07)); bandEdge.position.copy(band.position);
-    const f=[Math.cos(yaw),Math.sin(yaw)];
+    const h=yaw+orb, f=[Math.cos(h),Math.sin(h)], ax=x+pan.x, ay=y+pan.y;
     let pos,tgt;
-    if(top){ pos=W(x+f[0]*1.2,y+f[1]*1.2,4.5*dist/1.7); tgt=W(x+f[0]*1.2+0.001*f[0],y+f[1]*1.2,0); camera.up.set(f[0],0,-f[1]); }
-    else   { pos=W(x-f[0]*1.1*dist,y-f[1]*1.1*dist,0.75*dist); tgt=W(x+f[0]*1.6,y+f[1]*1.6,0); camera.up.set(0,1,0); }
-    camPos.lerp(pos,0.12); camTgt.lerp(tgt,0.12); camera.position.copy(camPos); camera.lookAt(camTgt);
+    if(top){ pos=W(ax+f[0]*1.2,ay+f[1]*1.2,4.5*dist/1.7); tgt=W(ax+f[0]*1.2+0.001*f[0],ay+f[1]*1.2,0); camera.up.set(f[0],0,-f[1]); }
+    else   { pos=W(ax-f[0]*1.1*dist,ay-f[1]*1.1*dist,0.75*dist); tgt=W(ax+f[0]*1.6,ay+f[1]*1.6,0); camera.up.set(0,1,0); }
+    const ease=snap?1:0.12;
+    camPos.lerp(pos,ease); camTgt.lerp(tgt,ease); camera.position.copy(camPos); camera.lookAt(camTgt);
+    $('recenter').hidden=following();
     const driving=S.mission.phase==='driving';
     const k=driving?((t/1400)%1):0;
     goalPulse.visible=driving; goalPulse.scale.setScalar(1+k*1.6); goalPulse.material.opacity=.55*(1-k);
@@ -589,14 +644,15 @@ function sheet(){
         <button class="btn primary grow" data-do="go" ${may?'':'disabled'}>Go</button></div>`);
   } else if(m.phase==='arming'||m.phase==='driving'){
     const who=m.you_hold?'from this device':(m.holder?'· '+esc(m.holder):'');
-    live('driving'+who+m.phase,`<div class="eyebrow">${m.phase==='arming'?'Arming':'Driving'} ${who} ${tag}</div>
+    live('driving'+who+m.phase,`<div class="drivebar"><div>
+      <div class="eyebrow">${m.phase==='arming'?'Arming':'Driving'} ${who} ${tag}</div>
       <div class="metrics">
         <div class="metric"><b class="num" id="mRem">–</b><span>to go</span></div>
         <div class="metric"><b class="num" id="mSpd">–</b><span>speed</span></div>
-        <div class="metric"><b class="num" id="mT">–</b><span>elapsed</span></div>
-        <div class="metric"><b class="num" id="mNear">–</b><span>nearest ahead</span></div>
-      </div>
-      <div class="actions"><button class="btn stop" data-do="stop">Stop</button></div>`);
+        <div class="metric m-opt"><b class="num" id="mT">–</b><span>elapsed</span></div>
+        <div class="metric m-opt"><b class="num" id="mNear">–</b><span>nearest ahead</span></div>
+      </div></div>
+      <button class="btn stop" data-do="stop">Stop</button></div>`);
   } else if(m.phase==='result'){
     const r=m.result||{}, ok=r.outcome==='arrived';
     live('result'+JSON.stringify(r)+may,`<div class="eyebrow" style="color:${ok?'var(--go)':'var(--stop)'}">${ok?'Goal reached':'Goal ended'} ${tag}</div>
@@ -612,6 +668,7 @@ function sheet(){
   }
   if(key!==sheetKey){
     sheetKey=key;
+    $('sheet').classList.toggle('compact',m.phase==='arming'||m.phase==='driving');
     const fresh=document.createElement('div'); fresh.className='in'; fresh.innerHTML=html;
     $('sheet').querySelector('.in').replaceWith(fresh); $('sheet').querySelector('.menu')?.remove();
     fresh.querySelectorAll('[data-do]').forEach(b=>b.onclick=e=>{e.stopPropagation(); act(b.dataset.do);});

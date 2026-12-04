@@ -672,3 +672,67 @@ def test_mission_no_path_and_simulated_lidar_refusals():
 def test_device_name():
     from truck_hw.truck_viz import device_name
     assert device_name('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)', '10.42.0.23') == 'iPhone · .23'
+
+
+def _pi_speed_control():
+    here = os.path.dirname(__file__)
+    with open(os.path.join(here, '..', 'config', 'truck_hw_pi.yaml')) as f:
+        return yaml.safe_load(f)['speed_control']
+
+
+def test_breakaway_ramps_to_the_cap_while_standing_then_stall_still_latches():
+    """2026-12-04: a 0.1 m/s request from standstill never moved the truck (fixed floor too low,
+    integral too slow). Standing, the floor now ramps to the cap; the stall latch still protects."""
+    sc = _pi_speed_control()
+    ctl = SpeedControl(sc)
+    dt, t, efforts = 0.02, 0.0, []
+    while not ctl.fault and t < 10.0:
+        efforts.append(ctl.step(0.1, 0.0, dt))
+        t += dt
+    assert max(efforts) == pytest.approx(sc['max_forward'])          # reached the cap...
+    reach = (sc['max_forward'] - sc['breakaway_effort']) / sc['breakaway_ramp']
+    assert ctl.fault == 'stalled' and t == pytest.approx(reach + sc['stall_time'], abs=0.3)
+    assert t < 15.0 - 5.0                                               # ...well before Nav2 gives up
+    # rolling: the ramp is gone, effort falls back to the PI value
+    ctl = SpeedControl(sc)
+    for _ in range(100):
+        ctl.step(0.1, 0.0, dt)
+    for _ in range(50):
+        e = ctl.step(0.1, 0.12, dt)
+    assert e < sc['breakaway_effort']
+
+
+def test_pi_speed_limits_stay_below_overspeed():
+    """0.4 m/s top speed: throttle cap below the 25 % (effort 0.134) that reached 0.47 m/s."""
+    sc = _pi_speed_control()
+    assert sc['max_forward'] < 0.134 and sc['overspeed'] <= 0.5
+
+
+def test_real_controller_overrides():
+    from truck_hw.config import with_controller
+    from truck_sim.config_tools import load_config
+    here = os.path.dirname(__file__)
+    cfg = load_config(os.path.join(here, '..', 'config', 'truck_real.yaml'), full_res=True)
+    with open(os.path.join(here, '..', '..', 'truck_sim', 'config', 'nav2.yaml')) as f:
+        nav2 = yaml.safe_load(f)
+    with_controller(nav2, cfg['controller'])
+    ctl = nav2['controller_server']['ros__parameters']
+    for name in ('FollowPath', 'FollowPathReverse'):
+        assert ctl[name]['desired_linear_vel'] == 0.4
+        assert ctl[name]['regulated_linear_scaling_min_speed'] == 0.15
+    with pytest.raises(KeyError):
+        with_controller(nav2, {'no_such_param': 1})
+
+
+def test_mission_driver_fault_ends_the_goal_at_once():
+    import time
+    from truck_hw.mission import Mission
+    ros = FakeRos()
+    m = Mission(ros)
+    drive_to_preview(m)
+    m.command('go', {}, 'me', 'iPhone', HOT)
+    now = time.monotonic()
+    m.tick(now, POSE, {'armed': True}, True)
+    m.holder['beat'] = now + 10
+    m.tick(now + 0.1, POSE, {'armed': True}, True, driver={'reason': 'stalled'})
+    assert m.phase == 'result' and 'stalled' in m.result['detail'] and ros.arms[-1] is False

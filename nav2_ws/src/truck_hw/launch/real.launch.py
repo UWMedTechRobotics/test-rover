@@ -23,7 +23,8 @@ from launch_ros.actions import Node
 import xacro
 import yaml
 
-from truck_hw.config import (ekf_for_humble, for_humble, turning_radius, with_footprint, with_gate, with_inflation_radius,
+from truck_hw.config import (ekf_for_humble, for_humble, turning_radius, with_controller, with_footprint, with_gate,
+                             with_inflation_radius,
                              with_obstacle_topic, with_decaying_obstacles,
                              with_goal_yaw_tolerance,
                              with_min_obstacle_height, with_turning_radius, without_sim_time)
@@ -58,6 +59,7 @@ def launch_setup(context):
         if cfg.get('costmap', {}).get('min_obstacle_height') is not None:
             with_min_obstacle_height(params, cfg['costmap']['min_obstacle_height'])
         with_gate(params, cfg.get('gate'))
+        with_controller(params, cfg.get('controller'))
         if cfg.get('goal', {}).get('yaw_tolerance') is not None:
             with_goal_yaw_tolerance(params, cfg['goal']['yaw_tolerance'])
         if cfg.get('costmap', {}).get('inflation_radius') is not None:
@@ -163,7 +165,7 @@ def launch_setup(context):
                               ('default_nav_through_poses_bt_xml', f'through_poses{suffix}.xml')):
                 overrides[key] = os.path.join(sim, 'behavior_trees', file)
         drive.append(Node(package=package, executable=name, name=name, output='log',
-                            parameters=[nav2, overrides], remappings=[('cmd_vel', '/nav/cmd_vel')]))
+                          parameters=[nav2, overrides], remappings=[('cmd_vel', '/nav/cmd_vel')]))
     drive += [
         Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
              name='lifecycle_manager_truck', output='screen', parameters=[{
@@ -202,7 +204,7 @@ def generate_launch_description():
         DeclareLaunchArgument('start_lidar', default_value='true'),
         DeclareLaunchArgument('viz', default_value='true', description='Browser view on port 8090'),
         DeclareLaunchArgument('seyond_config', default_value=os.path.join(hw, 'seyond.yaml')),
-        DeclareLaunchArgument('max_speed', default_value='0.3', description='Gate speed cap, m/s'),
+        DeclareLaunchArgument('max_speed', default_value='0.4', description='Gate speed cap, m/s'),
         # Reversing is blind (no LiDAR behind) and the remote's reverse behaviour is unmeasured.
         DeclareLaunchArgument('reverse', default_value='false'),
         DeclareLaunchArgument('part', default_value='all', description='all, sensors or drive'),

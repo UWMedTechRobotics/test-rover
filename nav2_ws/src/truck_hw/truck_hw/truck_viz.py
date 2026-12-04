@@ -402,7 +402,8 @@ def main():
         pose = st['pose'] if fresh('ekf', 1.0) else None
         gate = st['gate'] if fresh('gate', 1.2) else None
         mission.tick(time.monotonic(), pose, gate, up, simulated(),
-                     dry_run=(st['driver'] or {}).get('backend') == 'mock')
+                     dry_run=(st['driver'] or {}).get('backend') == 'mock',
+                     driver=st['driver'] if fresh('driver', 1.0) else None)
         if mission.phase != 'driving':  # Nav2's last path / arc stay published: not live any more
             st['path'], st['arc'], st['lookahead'] = [], [], None
 

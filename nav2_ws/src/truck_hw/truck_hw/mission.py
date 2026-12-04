@@ -22,6 +22,14 @@ import threading
 import time
 from collections import deque
 
+# Driver latches (pot_driver / actuator.SpeedControl) that hold neutral until a disarm: the gate
+# stays armed and Nav2 would wait 15 s for progress, so the goal ends at once, saying why.
+DRIVER_FAULTS = {
+    'stalled': 'The driver stalled: full allowed throttle and the truck did not move',
+    'overspeed': 'The driver cut the throttle: measured speed above the overspeed limit',
+    'DAC write failed': 'The DAC could not be written',
+}
+
 OUTCOME_TEXT = {
     'arrived': 'Arrived', 'aborted': 'Nav2 gave up', 'stopped': 'Stopped', 'timeout': 'Time limit',
     'rejected': 'Goal rejected', 'canceled': 'Canceled', 'arm_failed': 'Could not arm',
@@ -108,8 +116,9 @@ class Mission:
             self.home, self.trail, self.past = [0.0, 0.0], [], []
             self._reset_goal('idle')
 
-    def tick(self, now, pose, gate, stack_up, simulated=False, dry_run=False):
-        """Run queued commands and watch the drive. gate: latest /nav/safety_status dict when fresh."""
+    def tick(self, now, pose, gate, stack_up, simulated=False, dry_run=False, driver=None):
+        """Run queued commands and watch the drive. gate / driver: latest /nav/safety_status and
+        /truck_hw/status dicts when fresh, else None."""
         with self.lock:
             self.pose = pose
             if pose and (not self.trail or math.hypot(pose['x'] - self.trail[-1][0],
@@ -131,6 +140,8 @@ class Mission:
                 elif (self.phase == 'driving' and gate is not None and not gate.get('armed')
                       and self.armed_at is not None and now - self.armed_at > 1.0):
                     self._finish('stopped', 'Safety gate: ' + str(gate.get('reason') or 'disarmed'))
+                elif self.phase == 'driving' and driver and driver.get('reason') in DRIVER_FAULTS:
+                    self._finish('stopped', DRIVER_FAULTS[driver['reason']])
                 elif self.phase == 'driving' and now - self.started > self.time_limit_s:
                     self._finish('timeout', f'No arrival within {self.time_limit_s:.0f} s')
             if self.phase in ('planning', 'preview') and not stack_up:

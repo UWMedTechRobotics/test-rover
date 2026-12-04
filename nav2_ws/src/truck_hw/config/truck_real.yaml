@@ -157,6 +157,14 @@ costmap:                     # real truck only (real.launch.py); the simulation 
   # axle (front corners), so 0.32 leaves ~6 cm; the planner's cost_penalty still prefers more.
   inflation_radius: 0.32
 
+controller:                  # real truck only: overrides of nav2.yaml FollowPath / FollowPathReverse
+  # Cruise speed; the gate caps at the launch's max_speed (default 0.4 since 2026-12-04).
+  desired_linear_vel: 0.4
+  # Slowest Nav2 asks for on tight curves (sim 0.1). The full-lock radius (0.58 m) is right at the
+  # scaling radius (0.6 m), so every sharp turn asked 0.1 m/s: too little throttle to get the
+  # truck moving from standstill (2 of 6 goals never moved, 2026-12-04).
+  regulated_linear_scaling_min_speed: 0.15
+
 gate:                        # real truck only: overrides of nav2.yaml truck_cmd_gate
   # Keep this much clear ahead of the bumper (sim: 0.12). The real truck only COASTS at neutral
   # and its stopping distance is not measured yet, so leave room (2026-12-01, first ground runs).

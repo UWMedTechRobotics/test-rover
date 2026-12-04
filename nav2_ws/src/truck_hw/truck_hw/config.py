@@ -139,6 +139,18 @@ def with_goal_yaw_tolerance(nav2, tolerance):
     return nav2
 
 
+def with_controller(nav2, overrides):
+    """Apply real-truck overrides to both path-following controllers (in place), e.g.
+    desired_linear_vel. Unknown keys raise, like with_gate."""
+    ctl = nav2['controller_server']['ros__parameters']
+    for name in ctl['controller_plugins']:
+        for key, value in (overrides or {}).items():
+            if key not in ctl[name]:
+                raise KeyError(f'{name} has no parameter {key!r}')
+            ctl[name][key] = value
+    return nav2
+
+
 def with_gate(nav2, overrides):
     """Apply real-truck overrides to the gate's parameters (in place), e.g. stop_reserve."""
     gate = nav2['truck_cmd_gate']['ros__parameters']
