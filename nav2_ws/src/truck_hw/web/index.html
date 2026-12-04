@@ -389,13 +389,12 @@ function legend(){
 }
 legend(); layers();
 
-// ---------- camera: follows the rover; drag to pan, right-drag / two fingers to rotate ----------
+// ---------- camera: follows the rover; drag (or a two-finger twist) turns the view around it ----------
 let top=false, dist=1.7;
-const pan={x:0,y:0};      // map-frame offset of the view from the rover (follows it)
 let orb=0;                // extra heading of the view (rad)
-let snap=false;           // while dragging: no smoothing, so the ground stays under the finger
-const following=()=>Math.hypot(pan.x,pan.y)<0.02&&Math.abs(orb)<0.01;
-$('recenter').onclick=()=>{pan.x=pan.y=0; orb=0;};
+let snap=false;           // while dragging: no smoothing, so the view turns with the finger
+const following=()=>Math.abs(orb)<0.01;
+$('recenter').onclick=()=>{orb=0;};
 $('camView').onclick=()=>{top=!top; $('camView').classList.toggle('on',top); $('camView').title=top?'Chase view':'Top view';};
 $('zin').onclick=()=>dist=Math.max(0.6,dist/1.25);
 $('zout').onclick=()=>dist=Math.min(7,dist*1.25);
@@ -417,15 +416,15 @@ function goalsAllowed(){
   const m=S.mission, st=S.stack.state;
   return (st==='up'||st==='external') && ['idle','preview','result'].includes(m.phase);
 }
-// One pointer: a tap sets a goal; a drag pans (or rotates with the right button / Ctrl / Shift).
-// Two pointers: pinch zooms, twist rotates. Moving more than 6 px makes it a drag, never a goal.
+// One pointer: a tap sets a goal; a sideways drag turns the view around the rover (no panning:
+// the view always stays on the rover). Two pointers: pinch zooms, twist turns. Moving more than 6 px makes it a drag, never a goal.
 const cv=renderer.domElement, ptrs=new Map();
 let gesture=null;   // {mode, moved, sx, sy, lx, ly} or {mode:'two', d, a}
 const two=()=>{const [a,b]=[...ptrs.values()]; return {d:Math.hypot(b.x-a.x,b.y-a.y), a:Math.atan2(b.y-a.y,b.x-a.x)};};
 cv.addEventListener('pointerdown',e=>{
   try{cv.setPointerCapture(e.pointerId);}catch(_){}   // keeps the drag when the pointer leaves the canvas
   ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
-  if(ptrs.size===1) gesture={mode:(e.button===2||e.ctrlKey||e.shiftKey)?'rotate':'pan',moved:false,sx:e.clientX,sy:e.clientY,lx:e.clientX,ly:e.clientY};
+  if(ptrs.size===1) gesture={mode:'turn',moved:false,sx:e.clientX,sy:e.clientY,lx:e.clientX,ly:e.clientY};
   else if(ptrs.size===2) gesture={mode:'two',moved:true,...two()};
 });
 cv.addEventListener('pointermove',e=>{
@@ -439,22 +438,15 @@ cv.addEventListener('pointermove',e=>{
   }
   if(!gesture.moved&&Math.hypot(e.clientX-gesture.sx,e.clientY-gesture.sy)<=6) return;
   gesture.moved=true; snap=true; cv.classList.add('grab');
-  if(gesture.mode==='rotate') orb-=(e.clientX-gesture.lx)*0.006;
-  else if(top){ // top view: keep the ground point under the pointer (no horizon to fling into)
-    const a=groundAt({clientX:gesture.lx,clientY:gesture.ly}), b=groundAt(e);
-    if(a&&b){pan.x+=a.x-b.x; pan.y+=a.y-b.y;}
-  } else { // chase view: near the horizon a pixel is metres of ground, so pan a fixed m/px instead
-    const h=(S&&S.pose?S.pose.yaw:0)+orb, sc=0.0032*dist, dx=e.clientX-gesture.lx, dy=e.clientY-gesture.ly;
-    pan.x+=Math.cos(h)*dy*sc-Math.sin(h)*dx*sc; pan.y+=Math.sin(h)*dy*sc+Math.cos(h)*dx*sc;
-  }
-  const r=Math.hypot(pan.x,pan.y); if(r>20){pan.x*=20/r; pan.y*=20/r;}
+  orb-=(e.clientX-gesture.lx)*0.006;               // a full screen width ~ one turn and a bit
+  orb=Math.atan2(Math.sin(orb),Math.cos(orb));      // keep in (-pi, pi]: Recenter swings the short way
   gesture.lx=e.clientX; gesture.ly=e.clientY;
 });
 const release=e=>{
-  const g=gesture, wasTap=g&&ptrs.size===1&&!g.moved&&g.mode==='pan'&&e.type==='pointerup';
+  const g=gesture, wasTap=g&&ptrs.size===1&&!g.moved&&g.mode==='turn'&&e.type==='pointerup';
   ptrs.delete(e.pointerId);
   if(!ptrs.size){gesture=null; snap=false; cv.classList.remove('grab');}
-  else if(ptrs.size===1&&g&&g.mode==='two'){const [q]=[...ptrs.values()]; gesture={mode:'pan',moved:true,sx:q.x,sy:q.y,lx:q.x,ly:q.y};}
+  else if(ptrs.size===1&&g&&g.mode==='two'){const [q]=[...ptrs.values()]; gesture={mode:'turn',moved:true,sx:q.x,sy:q.y,lx:q.x,ly:q.y};}
   if(!wasTap||!goalsAllowed()) return;
   if(!S.mission.you_may_drive){toast("Join the rover's hotspot to set goals"); return;}
   const p=groundAt(e); if(p) mission('preview',{x:+p.x.toFixed(3),y:+p.y.toFixed(3)});
@@ -520,7 +512,7 @@ function frame(t){
     truck.position.copy(W(x,y)); truck.rotation.y=yaw;
     grid.position.set(Math.round(x),0,Math.round(-y));
     band.position.copy(W(x,y,(S.ground&&S.ground.min_height)||0.07)); bandEdge.position.copy(band.position);
-    const h=yaw+orb, f=[Math.cos(h),Math.sin(h)], ax=x+pan.x, ay=y+pan.y;
+    const h=yaw+orb, f=[Math.cos(h),Math.sin(h)], ax=x, ay=y;
     let pos,tgt;
     if(top){ pos=W(ax+f[0]*1.2,ay+f[1]*1.2,4.5*dist/1.7); tgt=W(ax+f[0]*1.2+0.001*f[0],ay+f[1]*1.2,0); camera.up.set(f[0],0,-f[1]); }
     else   { pos=W(ax-f[0]*1.1*dist,ay-f[1]*1.1*dist,0.75*dist); tgt=W(ax+f[0]*1.6,ay+f[1]*1.6,0); camera.up.set(0,1,0); }
