@@ -128,6 +128,24 @@ def with_decaying_obstacles(nav2, decay, mark_topic, clear_topic, h_fov_deg, v_f
     return nav2
 
 
+def with_rolling_global(nav2, size):
+    """Global costmap as a size x size m window that moves with the truck, instead of the fixed
+    planning-area map (in place). No geofence: goals anywhere inside the window, which is
+    axis-aligned in the map frame and centred on the truck.
+
+    Unseen space must count as free (track_unknown_space false): with no static map every cell
+    starts unknown and the planners (allow_unknown false) could not plan at all.
+    The fixed 8 x 5 m box refused 12 of 17 goals on 2026-12-04 ("Goal pose is out of costmap").
+    """
+    p = nav2['global_costmap']['global_costmap']['ros__parameters']
+    p['rolling_window'] = True
+    p['width'] = p['height'] = int(round(float(size)))
+    p['track_unknown_space'] = False
+    p['plugins'] = [name for name in p['plugins'] if name != 'static_layer']
+    p.pop('static_layer', None)
+    return nav2
+
+
 def with_goal_yaw_tolerance(nav2, tolerance):
     """Set the controller's goal checker yaw tolerance (rad), in place. pi = ignore final heading.
 

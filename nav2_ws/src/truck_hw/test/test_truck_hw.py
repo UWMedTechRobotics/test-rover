@@ -736,3 +736,67 @@ def test_mission_driver_fault_ends_the_goal_at_once():
     m.holder['beat'] = now + 10
     m.tick(now + 0.1, POSE, {'armed': True}, True, driver={'reason': 'stalled'})
     assert m.phase == 'result' and 'stalled' in m.result['detail'] and ros.arms[-1] is False
+
+
+def test_real_global_costmap_rolls_with_the_truck():
+    from truck_hw.config import with_rolling_global
+    from truck_sim.config_tools import load_config
+    here = os.path.dirname(__file__)
+    cfg = load_config(os.path.join(here, '..', 'config', 'truck_real.yaml'), full_res=True)
+    with open(os.path.join(here, '..', '..', 'truck_sim', 'config', 'nav2.yaml')) as f:
+        nav2 = yaml.safe_load(f)
+    with_rolling_global(nav2, cfg['costmap']['global_rolling_size'])
+    g = nav2['global_costmap']['global_costmap']['ros__parameters']
+    assert g['rolling_window'] is True and g['width'] == g['height'] == 16
+    assert 'static_layer' not in g['plugins'] and 'static_layer' not in g
+    assert g['track_unknown_space'] is False      # unseen space plannable (planner allow_unknown false)
+
+
+def test_mission_refuses_goals_beyond_the_planning_window_at_once():
+    from truck_hw.mission import Mission
+    ros = FakeRos()
+    m = Mission(ros, plan_range=7.5)
+    m.command('preview', {'x': 9.0, 'y': 0.5}, 'me', 'iPhone', HOT)
+    m.tick(0.0, POSE, {'armed': False}, True)
+    assert m.phase == 'idle' and ros.cleared == 0 and 'within 7.5 m' in m.notice
+    drive_to_preview(m, 1.0)                       # 2 m ahead is fine
+
+
+def test_mission_explains_why_there_is_no_path():
+    from truck_hw.mission import Mission
+    m = Mission(FakeRos(path=()), explain=lambda goal, pose: f"blocked at {goal['x']:.0f}")
+    m.command('preview', {'x': 2.0, 'y': 0.0}, 'me', 'iPhone', HOT)
+    m.tick(0.0, POSE, {'armed': False}, True)
+    m.tick(2.0, POSE, {'armed': False}, True)
+    assert m.phase == 'idle' and m.notice == 'blocked at 2'
+    m2 = Mission(FakeRos(path=()), explain=lambda *_: 1 / 0)   # a broken explainer never breaks it
+    m2.command('preview', {'x': 2.0, 'y': 0.0}, 'me', 'iPhone', HOT)
+    m2.tick(0.0, POSE, {'armed': False}, True)
+    m2.tick(2.0, POSE, {'armed': False}, True)
+    assert m2.notice == 'No path to that point'
+
+
+def test_explain_no_path_names_the_cause():
+    from truck_hw.mission import explain_no_path
+    obstacles = {}                                 # (round x*10, round y*10) -> cost
+
+    def cost_at(x, y):
+        if abs(x) > 8 or abs(y) > 8:
+            return None
+        return obstacles.get((round(x * 10), round(y * 10)), 0)
+
+    why = lambda gx, gy: explain_no_path(cost_at, {'x': gx, 'y': gy}, POSE, 0.58)  # noqa: E731
+    assert 'outside' in why(9.0, 0.0)
+    obstacles[(20, 0)] = 100
+    assert 'on an obstacle' in why(2.0, 0.0)
+    obstacles[(20, 0)] = 99
+    assert "wouldn't fit" in why(2.0, 0.0)
+    obstacles[(0, 0)] = 99
+    assert 'touching an obstacle' in why(3.0, 0.0)
+    obstacles.clear()
+    assert 'Too tight' in why(0.3, 0.5)            # beside the truck, inside the left circle
+    assert 'Too tight' not in why(-1.0, 0.0)       # straight behind is outside both circles
+    obstacles[(15, 0)] = 100
+    assert 'in the way' in why(3.0, 0.0)
+    obstacles.clear()
+    assert 'No route' in why(3.0, 2.0)

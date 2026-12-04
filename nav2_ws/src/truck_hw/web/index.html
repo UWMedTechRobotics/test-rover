@@ -135,7 +135,7 @@ button:disabled{cursor:default}
 .check:has(input:checked){color:var(--t1)}
 .label{font-size:10.5px;font-weight:600;letter-spacing:.11em;text-transform:uppercase;color:var(--t3);margin:18px 0 2px}
 #toast{position:fixed;left:50%;top:calc(max(14px,env(safe-area-inset-top)) + 52px);transform:translate(-50%,-6px);opacity:0;z-index:8;
-  padding:9px 15px;border-radius:12px;font-size:13px;transition:all .22s var(--ease);pointer-events:none;max-width:calc(100vw - 32px)}
+  padding:9px 15px;border-radius:12px;font-size:13px;transition:all .22s var(--ease);pointer-events:none;max-width:min(520px,calc(100vw - 32px));text-align:center;line-height:1.45}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 #offline{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);padding:14px 20px;border-radius:14px;z-index:7;text-align:center}
 #offline b{display:block;font-weight:600} #offline span{color:var(--t2);font-size:13px}
@@ -587,7 +587,7 @@ function lidarCounts(){
 
 // ---------- toast ----------
 let toastT=null;
-function toast(msg){if(!msg) return; const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(toastT); toastT=setTimeout(()=>t.classList.remove('show'),3600);}
+function toast(msg){if(!msg) return; const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(toastT); toastT=setTimeout(()=>t.classList.remove('show'),2600+msg.length*45);}
 let lastNotice=null;
 function notices(){const n=S.mission.notice; if(n&&n!==lastNotice) toast(n); lastNotice=n;}
 

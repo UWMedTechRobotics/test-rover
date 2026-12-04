@@ -24,7 +24,7 @@ import xacro
 import yaml
 
 from truck_hw.config import (ekf_for_humble, for_humble, turning_radius, with_controller, with_footprint, with_gate,
-                             with_inflation_radius,
+                             with_inflation_radius, with_rolling_global,
                              with_obstacle_topic, with_decaying_obstacles,
                              with_goal_yaw_tolerance,
                              with_min_obstacle_height, with_turning_radius, without_sim_time)
@@ -60,6 +60,8 @@ def launch_setup(context):
             with_min_obstacle_height(params, cfg['costmap']['min_obstacle_height'])
         with_gate(params, cfg.get('gate'))
         with_controller(params, cfg.get('controller'))
+        if cfg.get('costmap', {}).get('global_rolling_size'):
+            with_rolling_global(params, cfg['costmap']['global_rolling_size'])
         if cfg.get('goal', {}).get('yaw_tolerance') is not None:
             with_goal_yaw_tolerance(params, cfg['goal']['yaw_tolerance'])
         if cfg.get('costmap', {}).get('inflation_radius') is not None:
@@ -137,7 +139,12 @@ def launch_setup(context):
                           'obstacle_topic': cfg.get('costmap', {}).get('obstacle_topic') or '/lidar/points',
                           'box_min': box_min.tolist(), 'box_max': box_max.tolist(),
                           'imu_topic': cfg['bno055']['imu_topic'],
-                          'reverse': reverse, 'max_speed': float(value('max_speed'))}]),
+                          'reverse': reverse, 'max_speed': float(value('max_speed')),
+                          # goals beyond the rolling global window cannot be planned: say so at once
+                          'plan_range': (float(cfg['costmap']['global_rolling_size']) / 2 - 0.5
+                                         if cfg.get('costmap', {}).get('global_rolling_size') else 0.0),
+                          'turning_radius': turning_radius(cfg['wheels']['wheelbase'],
+                                                           cfg['steering']['max_angle_deg'])}]),
     ]
     drive = [
         Node(package='robot_state_publisher', executable='robot_state_publisher', output='log',
