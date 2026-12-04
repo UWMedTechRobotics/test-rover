@@ -129,8 +129,13 @@ class PotDriver(Node):
                                     throttle_duration_sec=1.0)
         shown = reason or 'driving'
         if shown != self.last_reason:   # transitions only: a stall or overspeed lands in the journal
-            log = self.get_logger().warn if shown in ('stalled', 'overspeed') else self.get_logger().info
-            log(f'{shown} (target {v:.2f} m/s, measured {self.measured:.2f}, effort {effort:.3f})')
+            # one call site per severity: rclpy raises "Logger severity cannot be changed between
+            # calls" when one line logs at two levels (crashed the driver mid-goal, 2026-12-04)
+            text = f'{shown} (target {v:.2f} m/s, measured {self.measured:.2f}, effort {effort:.3f})'
+            if shown in ('stalled', 'overspeed'):
+                self.get_logger().warn(text)
+            else:
+                self.get_logger().info(text)
             self.last_reason = shown
         self.positions.publish(Float32MultiArray(data=[steering, throttle]))
         self.status.publish(String(data=json.dumps(dict(

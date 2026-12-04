@@ -80,7 +80,7 @@ def explain_no_path(cost_at, goal, pose, turning_radius, step=0.05):
 
 
 class Mission:
-    def __init__(self, ros, drive_networks=('10.42.0.0/24',), deadman_s=0.6, look_s=1.5,
+    def __init__(self, ros, drive_networks=('10.42.0.0/24',), deadman_s=1.0, look_s=1.5,
                  time_limit_s=120.0, trail_step=0.05, plan_range=0.0, explain=None):
         """plan_range: half-size (m) of the square around the truck the planner can reach (rolling
         global costmap, map-frame axes); 0 = no check. explain(goal, pose): why a plan failed, in
@@ -175,7 +175,11 @@ class Mission:
                 if not stack_up:
                     self._finish('stopped', 'The drive stack stopped')
                 elif self.holder and now - self.holder['beat'] > self.deadman_s:
-                    self._finish('stopped', f"Lost contact with {self.holder['name']}")
+                    # 0.6 s tripped on every drive from a Windows laptop over the 2.4 GHz hotspot
+                    # (2026-12-04): Wi-Fi stalls + 100 KB polls. 1.0 s = ~16 cm more at 0.4 m/s.
+                    gap = now - self.holder['beat']
+                    self._finish('stopped', f"Lost contact with {self.holder['name']} "
+                                            f"(no heartbeat for {gap:.1f} s)")
                 elif (self.phase == 'driving' and gate is not None and not gate.get('armed')
                       and self.armed_at is not None and now - self.armed_at > 1.0):
                     self._finish('stopped', 'Safety gate: ' + str(gate.get('reason') or 'disarmed'))

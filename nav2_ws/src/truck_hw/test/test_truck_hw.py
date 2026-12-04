@@ -800,3 +800,16 @@ def test_explain_no_path_names_the_cause():
     assert 'in the way' in why(3.0, 0.0)
     obstacles.clear()
     assert 'No route' in why(3.0, 2.0)
+
+
+def test_no_logger_call_site_switches_severity():
+    """rclpy raises 'Logger severity cannot be changed between calls' when one line logs at two
+    levels: `log = logger.warn if x else logger.info; log(...)` crashed the pot driver mid-goal
+    (2026-12-04). Every severity needs its own call."""
+    import re
+    pkg = os.path.join(os.path.dirname(__file__), '..', 'truck_hw')
+    pattern = re.compile(r'=\s*[\w.()]*get_logger\(\)\.\w+\s+if\b')
+    for name in os.listdir(pkg):
+        if name.endswith('.py'):
+            with open(os.path.join(pkg, name)) as f:
+                assert not pattern.search(f.read()), f'{name}: one logger call site with two severities'

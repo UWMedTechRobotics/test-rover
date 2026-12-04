@@ -268,7 +268,7 @@ def main():
 
     def on_floor(msg):
         health.mark('lidar')
-        _, m = to_map(read_xyz(msg, 1500))
+        _, m = to_map(read_xyz(msg, 700))     # the page polls 5x/s over the hotspot: keep it light
         with lock:
             st['floor'] = np.round(m, 2).tolist()
 
@@ -276,7 +276,7 @@ def main():
         b, m = to_map(read_xyz(msg, 2500))
         ahead = b[(b[:, 0] > outline[1]) & (np.abs(b[:, 1]) < outline[2] + 0.1)]
         with lock:
-            st['obst'] = np.round(m, 2).tolist()
+            st['obst'] = np.round(m[::2], 2).tolist()   # nearest-ahead uses all 2500; the page half
             st['nearest'] = round(float(ahead[:, 0].min() - outline[1]), 2) if len(ahead) >= 5 else None
 
     def on_grid(msg):
@@ -418,6 +418,14 @@ def main():
         mission.tick(time.monotonic(), pose, gate, up, simulated(),
                      dry_run=(st['driver'] or {}).get('backend') == 'mock',
                      driver=st['driver'] if fresh('driver', 1.0) else None)
+        r = mission.result
+        if r is not None and r is not was.get('result'):      # one journal line per ended goal
+            text = f"Goal ended: {r['outcome']}: {r.get('detail') or ''}"
+            if r['outcome'] == 'arrived':      # one call site per severity (rclpy rule)
+                node.get_logger().info(text)
+            else:
+                node.get_logger().warn(text)
+        was['result'] = r
         if mission.phase != 'driving':  # Nav2's last path / arc stay published: not live any more
             st['path'], st['arc'], st['lookahead'] = [], [], None
 
