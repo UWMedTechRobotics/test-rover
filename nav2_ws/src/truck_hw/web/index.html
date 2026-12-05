@@ -96,6 +96,16 @@ button:disabled{cursor:default}
 .menu button:hover{background:rgba(255,255,255,.07)}
 .menu button.danger{color:var(--stop)}
 
+/* ---------- camera view ---------- */
+#camview{position:fixed;inset:0;z-index:1;background:#050608;display:flex;align-items:center;justify-content:center}
+#camview img{width:100%;height:100%;object-fit:contain;display:block}
+#camview .chip{position:fixed;left:16px;top:calc(max(14px,env(safe-area-inset-top)) + 52px);padding:7px 12px;border-radius:11px;
+  font-size:12.5px;color:var(--t2);display:flex;align-items:center;gap:8px}
+#camview .chip b{color:var(--t1);font-weight:560}
+#camview .empty{position:absolute;color:var(--t3);font-size:14px;text-align:center;line-height:1.6}
+#camview .empty b{display:block;color:var(--t2);font-weight:560;font-size:15px}
+body.camera #legend,body.camera #cam,body.camera #recenter{display:none}
+
 /* ---------- legends ---------- */
 #legend{position:fixed;left:16px;bottom:max(16px,env(safe-area-inset-bottom));z-index:4;width:236px;border-radius:16px;padding:8px}
 #legend .item{display:grid;grid-template-columns:8px 1fr auto;gap:11px;align-items:center;padding:6px 9px;border-radius:9px;font-size:12.5px}
@@ -151,7 +161,7 @@ button:disabled{cursor:default}
 
 <div id="top">
   <div id="mark"><i></i><span>rover</span></div>
-  <div id="views" class="glass"><span class="pill"></span><button data-v="drive">Drive</button><button data-v="lidar">LiDAR</button></div>
+  <div id="views" class="glass"><span class="pill"></span><button data-v="drive">Drive</button><button data-v="lidar">LiDAR</button><button data-v="camera">Camera</button></div>
   <div id="simchip" hidden><i></i>Simulated LiDAR<span>· synthetic scene</span></div>
   <button id="statusBtn" class="glass"><i class="dot"></i><span class="txt">Connecting</span></button>
 </div>
@@ -161,6 +171,7 @@ button:disabled{cursor:default}
   <h4>Sensors</h4>
   <div class="row" id="s-lidar"><i class="dot"></i><span>LiDAR</span><span class="v num"></span></div>
   <div class="row" id="s-imu"><i class="dot"></i><span>IMU</span><span class="v num"></span></div>
+  <div class="row" id="s-camera"><i class="dot"></i><span>Camera</span><span class="v num"></span></div>
   <h4>Perception</h4>
   <div class="row" id="s-ground"><i class="dot"></i><span>Floor filter</span><span class="v num"></span></div>
   <div class="row" id="s-lidar_odom"><i class="dot"></i><span>LiDAR odometry</span><span class="v"></span></div>
@@ -171,6 +182,11 @@ button:disabled{cursor:default}
   <div class="row" id="s-driver"><i class="dot"></i><span>Driver · DAC</span><span class="v num"></span></div>
 </div>
 
+<div id="camview" hidden>
+  <img id="camimg" alt="Live camera">
+  <div class="empty" id="camempty"><b>Camera offline</b>Waiting for the truck's camera…</div>
+  <div class="chip glass" id="camchip"><i class="dot"></i><span>Connecting</span></div>
+</div>
 <div id="legend" class="glass"></div>
 
 <div id="cam" class="glass">
@@ -357,13 +373,14 @@ const bandEdge=new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([...A
 scene.add(bandEdge);
 
 // ---------- view switch ----------
-let view=location.hash==='#lidar'?'lidar':'drive';
+let view={'#lidar':'lidar','#camera':'camera'}[location.hash]||'drive';
 function placePill(){const b=document.querySelector(`#views button[data-v="${view}"]`), p=document.querySelector('#views .pill');
   p.style.left=b.offsetLeft+'px'; p.style.width=b.offsetWidth+'px';
   document.querySelectorAll('#views button').forEach(x=>x.classList.toggle('on',x===b));}
-document.querySelectorAll('#views button').forEach(b=>b.onclick=()=>{view=b.dataset.v; history.replaceState(null,'',view==='lidar'?'#lidar':'#'); placePill(); legend(); layers();});
+document.querySelectorAll('#views button').forEach(b=>b.onclick=()=>{view=b.dataset.v; history.replaceState(null,'',view==='drive'?'#':'#'+view); placePill(); legend(); layers(); camStream();});
 requestAnimationFrame(placePill);
 function layers(){
+  document.body.classList.toggle('camera',view==='camera'); $('camview').hidden=view!=='camera';
   const d=view==='drive';
   driveObjs.forEach(o=>o.visible=d);
   for(const c of CLASSES) lidarPts[c.key].visible=!d&&!hiddenCls.has(c.key);
@@ -523,7 +540,7 @@ function frame(t){
     const k=driving?((t/1400)%1):0;
     goalPulse.visible=driving; goalPulse.scale.setScalar(1+k*1.6); goalPulse.material.opacity=.55*(1-k);
   }
-  renderer.render(scene,camera);
+  if(view!=='camera') renderer.render(scene,camera);   // the camera tab covers the 3D view
 }
 requestAnimationFrame(frame);
 
@@ -531,6 +548,34 @@ requestAnimationFrame(frame);
 const STALE={lidar:.6,imu:.4,ground:.6,lidar_odom:1.2,ekf:.6,gate:1.2,driver:.6};
 const rows={}, rowText={};
 function setRow(k,state,text){rows[k]=state; rowText[k]=text; const r=$('s-'+k); r.querySelector('.dot').className='dot '+state; const v=r.querySelector('.v'); v.textContent=text; v.title=text;}
+// ---------- camera (camera_node, port 8081): stream only while its tab is open ----------
+// 720p MJPEG is ~180 KB a frame: 30 fps would be ~40 Mbit/s on the 2.4 GHz hotspot and starve the
+// drive heartbeat. 10 fps to look around; 5 fps while this device holds the drive.
+const CAM=`http://${location.hostname}:8081`;
+let camInfo=null, camSrc='';
+function camStream(){
+  const fps=(S&&S.mission&&S.mission.you_hold)?5:10;
+  const want=view==='camera'&&camInfo&&camInfo.connected?`${CAM}/stream.mjpg?fps=${fps}`:'';
+  if(want===camSrc) return;
+  camSrc=want; const img=$('camimg');
+  if(want) img.src=want; else {img.removeAttribute('src'); img.src='data:,';}   // closes the stream
+}
+async function camPoll(){
+  try{camInfo=await (await fetch(CAM+'/health',{cache:'no-store'})).json();}catch(e){camInfo=null;}
+  const ok=camInfo&&camInfo.connected;
+  $('camimg').style.visibility=ok?'visible':'hidden'; $('camempty').hidden=!!ok;
+  $('camempty').innerHTML=camInfo?'<b>Camera disconnected</b>Plug in the USB camera: it reconnects by itself'
+                                 :'<b>Camera offline</b>The camera node is not running';
+  const fps=(S&&S.mission&&S.mission.you_hold)?5:10;
+  $('camchip').querySelector('.dot').className='dot '+(ok?'ok':'bad');
+  $('camchip').querySelector('span').innerHTML=ok?`<b>${camInfo.width}×${camInfo.height}</b> · showing ${fps} of ${camInfo.fps.toFixed(0)} fps`:'No picture';
+  if(ok) setRow('camera','ok',`${camInfo.width}×${camInfo.height} · ${camInfo.fps.toFixed(0)} fps`);
+  else setRow('camera',camInfo?'warn':'',camInfo?'Disconnected':'Not running');
+  camStream();
+  setTimeout(camPoll,1000);
+}
+camPoll();
+
 function systems(){
   const Hh=S.health||{}, up=S.stack.state==='up'||S.stack.state==='external';
   // optional rows (the drive layer) are grey, not red, while it is not running
