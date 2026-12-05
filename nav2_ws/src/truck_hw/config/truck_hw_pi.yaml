@@ -112,3 +112,15 @@ camera:                     # truck_hw camera_node (ros2 launch ... start_camera
   topic: /camera/image_raw
   web_port: 8081            # live view: http://<pi-ip>:8081 (8090 is truck_viz)
   web_rotation_deg: 0       # turn the browser view if the camera is mounted sideways or upside down
+
+yolo:                       # truck_hw yolo_node (ros2 launch ... start_camera:=true start_yolo:=true)
+  # A normal Ultralytics model runs on the CPU (simple, slower). For the NPU, export it to RKNN and
+  # point this at the exported folder, e.g. ~/models/yolo26n_rknn_model (see docs/ORANGE_PI.md).
+  # Model files are not in git: copy them to ~/models on the Pi.
+  model: ~/models/yolo26n.pt
+  imgsz: 640
+  conf: 0.25                # lower finds more people but adds false boxes
+  classes: [0]              # COCO ids; 0 = person. [-1] = every class (open question in #4)
+  max_rate: 15.0            # Hz cap, so YOLO can never take the whole CPU
+  detections_topic: /camera/detections
+  web_port: 8082            # live view with boxes: http://<pi-ip>:8082 (8081 = plain camera)
