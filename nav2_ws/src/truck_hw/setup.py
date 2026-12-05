@@ -31,5 +31,6 @@ setup(
         'truck_viz = truck_hw.truck_viz:main',
         'fake_lidar = truck_hw.fake_lidar:main',
         'camera_node = truck_hw.camera_node:main',
+        'yolo_node = truck_hw.yolo_node:main',
     ]},
 )
