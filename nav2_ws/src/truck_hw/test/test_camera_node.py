@@ -1,31 +1,35 @@
 """Camera node tests, copied from mtr-boat-core (test/test_camera_node.py).
 
 They need ROS 2 (rclpy, sensor_msgs) and GStreamer's Python bindings, so they are skipped in CI
-(plain Python, no ROS) and run on the Orange Pi:
-    cd ~/test-rover/nav2_ws/src/truck_hw && python3 -m pytest -q test/test_camera_node.py
+(plain Python, no ROS) and run on the Orange Pi, with the system NumPy (as the node runs):
+    cd ~/test-rover/nav2_ws/src/truck_hw && PYTHONNOUSERSITE=1 python3 -m pytest -q test/test_camera_node.py
 """
-import pytest
-
-pytest.importorskip("rclpy")
-pytest.importorskip("gi")
-pytest.importorskip("cv2")
-
 import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
-from builtin_interfaces.msg import Time
 
-from truck_hw.camera_node import (
-    INDEX_HTML,
-    CameraNode,
-    create_camera_http_server,
-    frame_to_image,
-)
+# Skip per test, not per module: on the Pi, ROS's launch_testing pytest plugin imports test files
+# inside a collection hook, and a module-level skip there ends the WHOLE run (71 other tests not
+# run). The apt OpenCV under ~/.local's NumPy 2.x also fails with AttributeError, not ImportError.
+try:
+    from builtin_interfaces.msg import Time
+
+    from truck_hw.camera_node import (
+        INDEX_HTML,
+        CameraNode,
+        create_camera_http_server,
+        frame_to_image,
+        stream_fps_limit,
+    )
+    SKIP = ""
+except Exception as exc:  # noqa: BLE001
+    SKIP = f"camera node needs ROS 2, GStreamer and OpenCV (run with PYTHONNOUSERSITE=1): {exc}"
 
 
+@unittest.skipIf(SKIP, SKIP)
 class CameraNodeTests(unittest.TestCase):
     def test_bgr_frame_is_converted_to_ros_image(self) -> None:
         frame = np.arange(2 * 3 * 3, dtype=np.uint8).reshape((2, 3, 3))
@@ -45,6 +49,13 @@ class CameraNodeTests(unittest.TestCase):
         self.assertIn('src="/stream.mjpg"', INDEX_HTML)
         self.assertIn('fetch("/health"', INDEX_HTML)
         self.assertIn('feed.style.visibility = value.connected', INDEX_HTML)
+
+    def test_stream_fps_limit_from_query(self) -> None:
+        self.assertEqual(stream_fps_limit(""), 0.0)           # every frame
+        self.assertEqual(stream_fps_limit("fps=10"), 10.0)
+        self.assertEqual(stream_fps_limit("fps=0.2"), 1.0)    # clamped to 1..30
+        self.assertEqual(stream_fps_limit("fps=99"), 30.0)
+        self.assertEqual(stream_fps_limit("fps=abc"), 0.0)
 
     def test_web_server_can_be_disabled(self) -> None:
         logger = Mock()

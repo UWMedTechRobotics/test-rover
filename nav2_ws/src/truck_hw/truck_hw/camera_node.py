@@ -32,7 +32,7 @@ INDEX_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>MTR Boat Camera</title>
+  <title>Truck camera</title>
   <style>
     :root { color-scheme: dark; }
     * { box-sizing: border-box; }
@@ -185,6 +185,9 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def _stream_mjpeg(self) -> None:
+        # ?fps=N caps the frame rate of this stream (the truck's 2.4 GHz hotspot: 30 fps of ~180 KB
+        # 720p frames is ~40 Mbit/s and starves the drive page's dead-man heartbeat).
+        max_fps = stream_fps_limit(urlsplit(self.path).query)
         self.send_response(HTTPStatus.OK)
         self.send_header(
             "Content-Type",
@@ -195,12 +198,19 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
         sequence = -1
+        sent = 0.0
         try:
             while not self.server.camera_node.stopping:
                 item = self.server.camera_node.wait_for_jpeg(sequence, timeout=2.0)
                 if item is None:
                     continue
                 sequence, jpeg = item
+                now = time.monotonic()
+                # half a 30 fps frame of slack: frames land every ~33 ms, so a strict check
+                # skips one that is a hair early and 10 fps becomes ~8
+                if max_fps and now - sent < 1.0 / max_fps - 0.016:
+                    continue
+                sent = now
                 header = (
                     b"--frame\r\n"
                     b"Content-Type: image/jpeg\r\n"
@@ -215,6 +225,16 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
 
     def log_message(self, _format: str, *_args: Any) -> None:
         return
+
+
+def stream_fps_limit(query: str) -> float:
+    """The ?fps= cap of a stream request (0 = every frame), clamped to 1..30."""
+    from urllib.parse import parse_qs
+    try:
+        fps = float(parse_qs(query).get("fps", ["0"])[0])
+    except ValueError:
+        return 0.0
+    return min(max(fps, 1.0), 30.0) if fps > 0 else 0.0
 
 
 def create_camera_http_server(
@@ -452,6 +472,10 @@ class CameraNode(Node):
             if item is None:
                 continue
             sequence, jpeg, stamp = item
+            if self.publisher.get_subscription_count() == 0:
+                # Decoding 720p MJPEG at 30 fps is most of this node's CPU (~30 % of a core on the
+                # Orange Pi): skip it while nothing subscribes. The web stream needs no decode.
+                continue
             frame = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
             if frame is None:
                 self.get_logger().warning("Failed to decode a camera MJPEG frame")

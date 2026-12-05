@@ -19,4 +19,6 @@ def generate_launch_description():
     real = os.path.join(get_package_share_directory('truck_hw'), 'launch', 'real.launch.py')
     return LaunchDescription([IncludeLaunchDescription(
         PythonLaunchDescriptionSource(real),
-        launch_arguments={'part': 'sensors', 'lidar_respawn': 'true', 'fake_lidar': 'true'}.items())])
+        launch_arguments={'part': 'sensors', 'lidar_respawn': 'true', 'fake_lidar': 'true',
+                          # camera: tested on the truck 2026-12-04 (1280x720 at ~30 fps); the page's Camera tab
+                          'start_camera': 'true'}.items())])

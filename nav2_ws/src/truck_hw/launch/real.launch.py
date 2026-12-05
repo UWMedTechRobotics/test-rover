@@ -139,6 +139,9 @@ def launch_setup(context):
         # depend on it: if the camera or this node fails, the truck drives exactly as before.
         Node(package='truck_hw', executable='camera_node', name='camera_node', output='screen',
              condition=IfCondition(LaunchConfiguration('start_camera')),
+             # Ubuntu's OpenCV is built for NumPy 1.x; ~/.local has NumPy 2.2.6 (used by the rest of
+             # the stack), which makes `import cv2` fail. This node alone uses the system NumPy.
+             additional_env={'PYTHONNOUSERSITE': '1'},
              parameters=[{'device': str(camera.get('device', '/dev/mtr_camera')),
                           'width': int(camera.get('width', 1280)),
                           'height': int(camera.get('height', 720)),
