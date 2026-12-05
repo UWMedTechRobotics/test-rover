@@ -101,6 +101,13 @@ ros2 service call /nav/arm std_srvs/srv/SetBool '{data: false}'
 ```
 
 Overspeed and stall faults stay latched until you disarm. Gazebo click-to-navigate is simulation only.
+
+Forward-only drives with the rolling costmaps use the ray-cleared snapshot on
+`/lidar/obstacle_memory`. A fresh background return can clear the old occupied voxels during
+the next costmap update. A missing return leaves the last observation in place within LiDAR
+range. The gate stops and disarms if the snapshot goes stale. Inspect the snapshot and
+`/nav/safety_status` during a tethered obstacle-crossing test. Set `costmap.obstacle_memory: false`
+in the real truck YAML to use the earlier decay settings. Enabling reverse also uses those settings.
 Do not publish `/cmd_vel` yourself: `pot_driver` ignores it unless the gate is armed, and then it
 would compete with the gate.
 

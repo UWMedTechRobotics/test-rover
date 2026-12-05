@@ -19,11 +19,11 @@ import time
 import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Bool, String
@@ -68,6 +68,7 @@ class CmdGate(Node):
         self.approach_count, self.approach_until, self.approach_info = 0, -math.inf, {}
 
         self.pose, self.lidar, self.lidar_odom = Sample(), Sample(), Sample()
+        self.obstacle_memory = Sample()
         self.velocity = (0.0, 0.0)
         self.command, self.command_wall = (0.0, 0.0), -math.inf
         self.points = np.empty((0, 3))
@@ -88,6 +89,11 @@ class CmdGate(Node):
         self.watch_lidar_odom = bool(tracking_topic)
         if self.watch_lidar_odom:
             self.create_subscription(Bool, tracking_topic, self.on_lidar_tracking, 10)
+        map_topic = p('obstacle_memory_topic', '')
+        self.watch_obstacle_memory = bool(map_topic)
+        if self.watch_obstacle_memory:
+            qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self.create_subscription(OccupancyGrid, map_topic, self.on_obstacle_memory, qos)
         self.create_service(SetBool, '/nav/arm', self.on_arm)
         self.create_timer(0.05, self.tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
         self.get_logger().info(f'DISARMED. max_speed={self.max_speed} m/s, '
@@ -123,6 +129,10 @@ class CmdGate(Node):
     def on_lidar_tracking(self, msg):
         if msg.data:  # Bool has no stamp: freshness on wall time only.
             self.lidar_odom.wall = time.monotonic()
+
+    def on_obstacle_memory(self, msg):
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        self.obstacle_memory.update(time.monotonic(), stamp, self.sim_now(), self.lidar_max_sim_age)
 
     def on_cloud(self, msg):
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
@@ -168,6 +178,9 @@ class CmdGate(Node):
             return 'stale_lidar'
         if self.watch_lidar_odom and not 0 <= now - self.lidar_odom.wall <= self.lidar_odom_timeout:
             return 'lidar_odometry_lost'
+        if self.watch_obstacle_memory and not self.obstacle_memory.fresh(
+                now, sim, self.lidar_timeout, self.lidar_max_sim_age):
+            return 'stale_obstacle_memory'
         return ''
 
     def on_arm(self, req, response):

@@ -128,6 +128,19 @@ def with_decaying_obstacles(nav2, decay, mark_topic, clear_topic, h_fov_deg, v_f
     return nav2
 
 
+def with_obstacle_memory(nav2, topic):
+    """Use the shared ray-cleared occupancy snapshot on the rolling costmaps."""
+    for name in ('local_costmap', 'global_costmap'):
+        parameters = nav2[name][name]['ros__parameters']
+        parameters['obstacle_layer'] = {
+            'plugin': 'nav2_costmap_2d::StaticLayer',
+            'map_topic': topic,
+            'map_subscribe_transient_local': True,
+            'footprint_clearing_enabled': True,
+        }
+    return nav2
+
+
 def with_rolling_global(nav2, size):
     """Global costmap as a size x size m window that moves with the truck, instead of the fixed
     planning-area map (in place). No geofence: goals anywhere inside the window, which is

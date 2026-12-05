@@ -11,7 +11,7 @@
        Each path is followed by the matching controller ({controller}): FollowPath never reverses,
        FollowPathReverse may.
        Recovery (up to 5 times), e.g. after "collision ahead" when something appeared close in
-       front: wait 2 s (a passer-by may clear); back up 0.25 m (BackUp, checked against the local
+       front: wait for the path to clear, up to 2 s; then back up 0.25 m (checked against the local
        costmap's memory of the free space behind; through the safety gate, which refuses it with
        reverse:=false, then it just times out); replan forward first.
        Reeds-Shepp search on every plan added 5-10 cm reverse jogs at the start of ordinary
@@ -46,22 +46,40 @@
         </RateController>
         <FollowPath path="{path}" controller_id="{controller}" goal_checker_id="goal_checker"/>
       </PipelineSequence>
-      <Sequence name="WaitBackUpReplan">
-        <Sleep msec="2000"/>
-        <ForceSuccess>
-          <BackUp backup_dist="0.25" backup_speed="0.1" time_allowance="6.0"/>
-        </ForceSuccess>
-        <Fallback>
-          <Sequence>
-            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
-            <SetBlackboard output_key="controller" value="FollowPath"/>
-          </Sequence>
-          <Sequence>
-            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBasedReverse"/>
-            <SetBlackboard output_key="controller" value="FollowPathReverse"/>
-          </Sequence>
-        </Fallback>
-      </Sequence>
+      <Fallback name="YieldThenRecover">
+        <Parallel name="WaitForPath" success_count="1" failure_count="1">
+          <!-- Retry at the global map update rate. A clear tracked path resumes without replanning. -->
+          <RetryUntilSuccessful num_attempts="-1">
+            <Delay delay_msec="500">
+              <Fallback>
+                <IsPathValid path="{path}"/>
+                <Sequence>
+                  <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+                  <SetBlackboard output_key="controller" value="FollowPath"/>
+                </Sequence>
+              </Fallback>
+            </Delay>
+          </RetryUntilSuccessful>
+          <Inverter>
+            <Sleep msec="2000"/>
+          </Inverter>
+        </Parallel>
+        <Sequence name="BackUpReplan">
+          <ForceSuccess>
+            <BackUp backup_dist="0.25" backup_speed="0.1" time_allowance="6.0"/>
+          </ForceSuccess>
+          <Fallback>
+            <Sequence>
+              <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+              <SetBlackboard output_key="controller" value="FollowPath"/>
+            </Sequence>
+            <Sequence>
+              <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBasedReverse"/>
+              <SetBlackboard output_key="controller" value="FollowPathReverse"/>
+            </Sequence>
+          </Fallback>
+        </Sequence>
+      </Fallback>
     </RecoveryNode>
     </Sequence>
   </BehaviorTree>
