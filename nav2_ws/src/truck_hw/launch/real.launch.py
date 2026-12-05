@@ -23,7 +23,9 @@ from launch_ros.actions import Node
 import xacro
 import yaml
 
-from truck_hw.config import (ekf_for_humble, for_humble, turning_radius, with_controller, with_footprint, with_gate,
+from truck_hw.obstacle_memory import TOPIC as OBSTACLE_MEMORY_TOPIC
+from truck_hw.config import (ekf_for_humble, for_humble, turning_radius, with_controller,
+                             with_footprint, with_gate, with_obstacle_memory,
                              with_inflation_radius, with_rolling_global,
                              with_obstacle_topic, with_decaying_obstacles,
                              with_goal_yaw_tolerance,
@@ -51,6 +53,12 @@ def launch_setup(context):
 
     cfg = load_config(value('config'), full_res=True)
 
+    costmap = cfg.get('costmap', {})
+    reverse = value('reverse').lower() == 'true'
+    # Preserve the previous local map behavior when blind reverse is explicitly enabled.
+    obstacle_memory = (costmap.get('obstacle_memory') and costmap.get('global_rolling_size')
+                       and costmap.get('obstacle_topic') and not reverse)
+
     def adapt_nav2(params):
         # nav2.yaml carries the SIMULATED truck's footprint as a fixed string; use the real one.
         with_footprint(params, footprint_polygon(cfg))
@@ -69,7 +77,9 @@ def launch_setup(context):
         if cfg.get('costmap', {}).get('obstacle_topic'):
             with_obstacle_topic(params, cfg['costmap']['obstacle_topic'])
         decay = cfg.get('costmap', {}).get('decay')
-        if decay:   # Spatio-Temporal Voxel Layer: obstacles out of view fade (ros-humble-spatio-temporal-voxel-layer)
+        if obstacle_memory:
+            with_obstacle_memory(params, OBSTACLE_MEMORY_TOPIC)
+        elif decay:   # Spatio-Temporal Voxel Layer fallback
             with_decaying_obstacles(
                 params, decay, cfg['costmap'].get('obstacle_topic') or '/lidar/points', '/lidar/points',
                 h_fov_deg=2 * max(abs(float(v)) for v in cfg['lidar']['horizontal_fov_deg']),
@@ -96,7 +106,6 @@ def launch_setup(context):
     x_min, x_max, half_width = truck_outline(cfg)
     pad = 0.01
     imu, lidar = hw['imu'], hw['lidar']
-    reverse = value('reverse').lower() == 'true'
 
     sensors = [
         Node(package='truck_hw', executable='bno055_i2c', name='bno055', output='screen',
@@ -156,6 +165,10 @@ def launch_setup(context):
         Node(package='robot_localization', executable='ekf_node', name='ekf_filter_node',
              output='log', parameters=[ekf, {'imu0': cfg['bno055']['imu_topic']}]),
     ]
+    if obstacle_memory:
+        drive.append(Node(package='truck_hw', executable='obstacle_memory', output='log',
+                          parameters=[{'obstacle_topic': costmap['obstacle_topic'],
+                                       'size': float(costmap['global_rolling_size']) + 1.0}]))
     for package, name in NAV2_NODES:
         overrides = {}
         if name == 'planner_server':
@@ -184,6 +197,7 @@ def launch_setup(context):
                  'max_speed': float(value('max_speed')),
                  **({} if reverse else {'max_reverse_speed': 0.0}),
                  'lidar_tracking_topic': '/lidar_odom/tracking',
+                 'obstacle_memory_topic': OBSTACLE_MEMORY_TOPIC if obstacle_memory else '',
                  'footprint': [x_min - pad, x_max + pad, half_width + pad],
                  'lidar_half_fov_deg': max(abs(float(v)) for v in cfg['lidar']['horizontal_fov_deg'])}]),
         Node(package='truck_hw', executable='pot_driver', output='screen',

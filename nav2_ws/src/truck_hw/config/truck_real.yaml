@@ -147,9 +147,9 @@ costmap:                     # real truck only (real.launch.py); the simulation 
   # parked tilt, the chassis pitching while driving made the floor 2 m ahead look like a wall
   # (first Nav2 run, 2026-12-01: "collision ahead", then "start in lethal space").
   obstacle_topic: /lidar/obstacles
-  # Forget obstacles the LiDAR no longer sees after this long (s). Inside its view they clear at
-  # once when gone. Needs ros-humble-spatio-temporal-voxel-layer. Remove to get the old,
-  # never-forgetting layers back. Short local memory (controller), longer planning memory.
+  obstacle_memory: true     # ray-cleared obstacle tracking for forward-only, rolling navigation
+  # STVL fallback retention times (s), used when obstacle_memory is off or reversing is enabled.
+  # STVL needs ros-humble-spatio-temporal-voxel-layer. Omit decay to use the base Nav2 layers.
   # 0.5 s for both (user's choice, 2026-12-01): almost no memory. Anything that leaves the
   # forward view (e.g. a box beside the truck while driving past it) is forgotten within ~5 scans.
   # Planning memory 3 s: with 0.5 s the planner forgot the box as it reached the edge of the view
