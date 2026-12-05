@@ -9,8 +9,11 @@ VOXEL = 0.05
 MARK_RANGE = 4.0
 CLEAR_RANGE = 5.0
 TOPIC = '/lidar/obstacle_memory'
+HEARTBEAT_TOPIC = TOPIC + '/heartbeat'
+UPDATE_PERIOD = 0.2  # Match the 5 Hz local costmap.
 _ANGLE_BINS = (360, 180)  # azimuth and elevation at one degree per bin
-_NEIGHBORS = np.array([(x, y) for x in (-1, 0, 1) for y in (-1, 0, 1)])
+_CLUSTER_NEIGHBORS = tuple((x, y) for x in (-1, 0, 1) for y in (-1, 0, 1) if x or y)
+_RAY_NEIGHBORS = np.array(((0, 0), *_CLUSTER_NEIGHBORS))
 
 
 def angle_bins(points):
@@ -20,7 +23,7 @@ def angle_bins(points):
     return np.minimum(np.floor(np.c_[azimuth, elevation]).astype(int), _ANGLE_BINS - np.ones(2, int))
 
 
-def cleared_voxels(keys, returns, origin, rotation):
+def cleared_voxels(keys, returns, origin, rotation, distances=None):
     """Test occupied cubes against real rays in nearby angular bins.
 
     The nearest return in each bin limits free space at occlusions. A return must
@@ -29,31 +32,40 @@ def cleared_voxels(keys, returns, origin, rotation):
     if not len(keys) or not len(returns):
         return np.zeros(len(keys), dtype=bool)
 
-    distances = np.linalg.norm(returns, axis=1)
-    order = np.argsort(distances, kind='stable')
-    bins = angle_bins(returns[order])
-    lookup = np.full(np.prod(_ANGLE_BINS), -1, dtype=int)
-    unique_bins, first = np.unique(np.ravel_multi_index(bins.T, _ANGLE_BINS), return_index=True)
-    lookup[unique_bins] = order[first]
+    if distances is None:
+        distances = np.linalg.norm(returns, axis=1)
+    bins = angle_bins(returns)
+    flat_bins = bins[:, 0] * _ANGLE_BINS[1] + bins[:, 1]
+    bin_count = _ANGLE_BINS[0] * _ANGLE_BINS[1]
+    nearest = np.full(bin_count, np.inf)
+    np.minimum.at(nearest, flat_bins, distances)
+    first_hits = np.flatnonzero(distances == nearest[flat_bins])
+    lookup = np.full(bin_count, len(returns), dtype=int)
+    np.minimum.at(lookup, flat_bins[first_hits], first_hits)
     lookup = lookup.reshape(_ANGLE_BINS)
 
     centers = ((keys + 0.5) * VOXEL - origin) @ rotation
-    candidates = angle_bins(centers)[:, None, :] + _NEIGHBORS
+    candidates = angle_bins(centers)[:, None, :] + _RAY_NEIGHBORS
     candidates[..., 0] %= _ANGLE_BINS[0]
     candidates[..., 1] = np.clip(candidates[..., 1], 0, _ANGLE_BINS[1] - 1)
     indices = lookup[candidates[..., 0], candidates[..., 1]]
-    rays = (returns[indices] / distances[indices][..., None]) @ rotation.T
+    key_rows, ray_columns = np.nonzero(indices < len(returns))
+    ray_indices = indices[key_rows, ray_columns]
+    hits = distances[ray_indices]
+    rays = (returns[ray_indices] / hits[:, None]) @ rotation.T
 
-    lower = keys[:, None, :] * VOXEL - origin
+    lower = keys[key_rows] * VOXEL - origin
     upper = lower + VOXEL
     parallel = np.abs(rays) < 1e-9
     divisor = np.where(parallel, 1.0, rays)
     a, b = lower / divisor, upper / divisor
-    enter = np.max(np.where(parallel, -np.inf, np.minimum(a, b)), axis=2)
-    leave = np.min(np.where(parallel, np.inf, np.maximum(a, b)), axis=2)
-    miss = np.any(parallel & ((lower > 0) | (upper < 0)), axis=2)
-    return np.any((indices >= 0) & ~miss & (leave > np.maximum(0.0, enter))
-                  & (leave + 0.02 < np.minimum(distances[indices], CLEAR_RANGE)), axis=1)
+    enter = np.max(np.where(parallel, -np.inf, np.minimum(a, b)), axis=1)
+    leave = np.min(np.where(parallel, np.inf, np.maximum(a, b)), axis=1)
+    miss = np.any(parallel & ((lower > 0) | (upper < 0)), axis=1)
+    reaches_beyond = ~miss & (leave > np.maximum(0.0, enter)) & (leave + 0.02 < np.minimum(hits, CLEAR_RANGE))
+    cleared = np.zeros(len(keys), dtype=bool)
+    cleared[key_rows[reaches_beyond]] = True
+    return cleared
 
 
 def clusters(keys):
@@ -67,7 +79,7 @@ def clusters(keys):
         frontier = [(x, y)]
         while frontier:
             x, y = frontier.pop()
-            for dx, dy in _NEIGHBORS:
+            for dx, dy in _CLUSTER_NEIGHBORS:
                 neighbor = x + dx, y + dy
                 nearby = bins.pop(neighbor, None)
                 if nearby:
@@ -118,27 +130,33 @@ class ObstacleMemory:
         points = obstacles[(distances > 0) & (distances <= MARK_RANGE)]
         occupied = set(map(tuple, np.floor((points @ rotation.T + origin) / VOXEL).astype(int)))
 
-        distances = np.linalg.norm(returns, axis=1)
-        # Far returns still provide free-space evidence up to CLEAR_RANGE.
-        returns = returns[np.isfinite(distances) & (distances > 0)]
         candidates = list(self.cells.keys() - occupied)
         if candidates:
-            cleared = cleared_voxels(np.asarray(candidates), returns, origin, rotation)
-            half_width = self.width / 2
-            center = origin[:2] / VOXEL
-            for key, free in zip(candidates, cleared):
-                seen, stationary = self.cells[key]
-                dx, dy = key[0] + 0.5 - center[0], key[1] + 0.5 - center[1]
-                outside_window = max(abs(dx), abs(dy)) > half_width
-                # Keep occluded detections inside the sensing horizon until there is
-                # a ray through them. Stationary cells also persist beyond that horizon.
-                expired = (not stationary and stamp - seen > 0.5
-                           and np.hypot(dx, dy) * VOXEL > CLEAR_RANGE)
-                if free or outside_window or expired:
-                    del self.cells[key]
+            keys = np.asarray(candidates)
+            offsets = (keys + 0.5) * VOXEL - origin
+            ranges = np.linalg.norm(offsets, axis=1)
+            in_reach = ranges <= CLEAR_RANGE + np.sqrt(3.0) * VOXEL / 2
+            clear = np.zeros(len(keys), dtype=bool)
+            if np.any(in_reach):
+                distances = np.linalg.norm(returns, axis=1)
+                valid = np.isfinite(distances) & (distances > 0)
+                # Far returns still provide free-space evidence up to CLEAR_RANGE.
+                clear[in_reach] = cleared_voxels(
+                    keys[in_reach], returns[valid], origin, rotation, distances[valid])
+            outside_window = np.max(np.abs(offsets[:, :2]), axis=1) > self.width * VOXEL / 2
+            beyond_horizon = np.linalg.norm(offsets[:, :2], axis=1) > CLEAR_RANGE
+            for index in np.flatnonzero(beyond_horizon & ~outside_window):
+                seen, stationary = self.cells[candidates[index]]
+                # Occluded cells in the sensing horizon stay occupied until a ray clears them.
+                if not stationary and stamp - seen > 0.5:
+                    clear[index] = True
+            for index in np.flatnonzero(clear | outside_window):
+                del self.cells[candidates[index]]
         self.mark(occupied, stamp)
 
-        start = np.floor(origin[:2] / VOXEL).astype(int) - self.width // 2
+        # Snap the snapshot center to 25 cm. The 1 m size margin covers this
+        # offset while avoiding a new full map every time the vehicle moves one cell.
+        start = np.rint(origin[:2] / (5 * VOXEL)).astype(int) * 5 - self.width // 2
         grid = np.zeros((self.width, self.width), dtype=np.int8)
         if self.cells:
             indices = np.array(list(self.cells))[:, :2] - start
@@ -166,6 +184,7 @@ def main():
     from rclpy.time import Time
     from sensor_msgs.msg import PointCloud2
     from sensor_msgs_py import point_cloud2
+    from std_msgs.msg import Header
     from tf2_ros import Buffer, TransformException, TransformListener
 
     rclpy.init()
@@ -176,6 +195,7 @@ def main():
     listener = TransformListener(transforms, node)
     grid_pub = node.create_publisher(
         OccupancyGrid, TOPIC, QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    heartbeat = node.create_publisher(Header, HEARTBEAT_TOPIC, 1)
     raw_sub = message_filters.Subscriber(node, PointCloud2, '/lidar/points',
                                          qos_profile=qos_profile_sensor_data)
     mark_sub = message_filters.Subscriber(node, PointCloud2, marks,
@@ -183,6 +203,7 @@ def main():
     sync = message_filters.TimeSynchronizer([raw_sub, mark_sub], 6)
     pending = deque(maxlen=6)
     last_stamp = -1
+    last_start, last_grid = None, None
 
     def on_pair(raw, obstacles):
         if raw.header.frame_id and raw.header.frame_id == obstacles.header.frame_id:
@@ -193,7 +214,7 @@ def main():
         return points[np.all(np.isfinite(points), axis=1)]
 
     def update():
-        nonlocal last_stamp
+        nonlocal last_stamp, last_start, last_grid
         # The EKF transform can arrive just after the paired clouds.
         for raw, obstacles in reversed(pending):
             stamp = Time.from_msg(raw.header.stamp)
@@ -212,18 +233,22 @@ def main():
                 return
             start, grid = memory.update(xyz(obstacles), returns, origin,
                                         rotation_matrix(transform.rotation), last_stamp * 1e-9)
-            message = OccupancyGrid()
-            message.header.stamp, message.header.frame_id = raw.header.stamp, 'odom'
-            message.info.resolution = VOXEL
-            message.info.width = message.info.height = memory.width
-            message.info.origin.position.x, message.info.origin.position.y = map(float, start)
-            message.info.origin.orientation.w = 1.0
-            message.data = array('b', grid.tobytes())
-            grid_pub.publish(message)
+            header = Header(stamp=raw.header.stamp, frame_id='odom')
+            if not (np.array_equal(start, last_start) and np.array_equal(grid, last_grid)):
+                message = OccupancyGrid()
+                message.header = header
+                message.info.resolution = VOXEL
+                message.info.width = message.info.height = memory.width
+                message.info.origin.position.x, message.info.origin.position.y = map(float, start)
+                message.info.origin.orientation.w = 1.0
+                message.data = array('b', grid.tobytes())
+                grid_pub.publish(message)
+                last_start, last_grid = start, grid
+            heartbeat.publish(header)
             return
 
     sync.registerCallback(on_pair)
-    node.create_timer(0.02, update)
+    node.create_timer(UPDATE_PERIOD, update)
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):

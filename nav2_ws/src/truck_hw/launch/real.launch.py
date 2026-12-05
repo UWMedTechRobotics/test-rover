@@ -23,7 +23,7 @@ from launch_ros.actions import Node
 import xacro
 import yaml
 
-from truck_hw.obstacle_memory import TOPIC as OBSTACLE_MEMORY_TOPIC
+from truck_hw.obstacle_memory import HEARTBEAT_TOPIC, TOPIC as OBSTACLE_MEMORY_TOPIC
 from truck_hw.config import (ekf_for_humble, for_humble, turning_radius, with_controller,
                              with_footprint, with_gate, with_obstacle_memory,
                              with_inflation_radius, with_rolling_global,
@@ -197,7 +197,7 @@ def launch_setup(context):
                  'max_speed': float(value('max_speed')),
                  **({} if reverse else {'max_reverse_speed': 0.0}),
                  'lidar_tracking_topic': '/lidar_odom/tracking',
-                 'obstacle_memory_topic': OBSTACLE_MEMORY_TOPIC if obstacle_memory else '',
+                 'obstacle_memory_heartbeat': HEARTBEAT_TOPIC if obstacle_memory else '',
                  'footprint': [x_min - pad, x_max + pad, half_width + pad],
                  'lidar_half_fov_deg': max(abs(float(v)) for v in cfg['lidar']['horizontal_fov_deg'])}]),
         Node(package='truck_hw', executable='pot_driver', output='screen',
