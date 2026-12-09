@@ -3,6 +3,7 @@
     ros2 launch truck_hw real.launch.py                 # backend from truck_hw.yaml
     ros2 launch truck_hw real.launch.py backend:=mock   # everything except moving the truck
     ros2 launch truck_hw real.launch.py start_camera:=true   # also the Arducam camera (port 8081)
+    ros2 launch truck_hw real.launch.py start_people:=true   # also tracked people (needs YOLO + calibration)
 
 Two layers, so the browser page can stay up while driving starts and stops:
     part:=sensors   IMU, LiDAR, filters, browser view (sensors.launch.py: what runs at boot)
@@ -150,6 +151,13 @@ def launch_setup(context):
                           'topic': str(camera.get('topic', '/camera/image_raw')),
                           'web_port': int(camera.get('web_port', 8081)),
                           'web_rotation_deg': int(camera.get('web_rotation_deg', 0))}]),
+        # LiDAR blobs + YOLO person boxes -> /people/tracks (JSON) for the browser view (#4).
+        # Off by default; needs /camera/detections (YOLO) and the camera <- LiDAR calibration.
+        # Not in any safety path: if it fails, there are just no people on the map.
+        Node(package='truck_hw', executable='people_tracker', output='screen',
+             condition=IfCondition(LaunchConfiguration('start_people')),
+             parameters=[{'obstacle_topic': cfg.get('costmap', {}).get('obstacle_topic') or '/lidar/obstacles',
+                          **(hw.get('people') or {})}]),
         # Browser view and mission control: http://<pi>:8090
         Node(package='truck_hw', executable='truck_viz', output='log',
              condition=IfCondition(LaunchConfiguration('viz')),
@@ -229,6 +237,8 @@ def generate_launch_description():
         DeclareLaunchArgument('start_lidar', default_value='true'),
         DeclareLaunchArgument('start_camera', default_value='false',
                               description='Arducam camera node: /camera/image_raw and live view on port 8081'),
+        DeclareLaunchArgument('start_people', default_value='false',
+                              description='people_tracker: LiDAR + YOLO person boxes -> /people/tracks'),
         DeclareLaunchArgument('viz', default_value='true', description='Browser view on port 8090'),
         DeclareLaunchArgument('seyond_config', default_value=os.path.join(hw, 'seyond.yaml')),
         DeclareLaunchArgument('max_speed', default_value='0.4', description='Gate speed cap, m/s'),
