@@ -547,7 +547,11 @@ function apply(){
   const m=S.mission;
   beats(m.you_hold||m.phase==='arming');
   if(view==='drive'){
-    setCloud(floorPts,S.floor); setCloud(obstPts,S.obst); setCost(S.cost,S.cost_res);
+    // a tracked person's own LiDAR points and blocked cells are drawn as the figure instead (the
+    // planner still sees them all); the keep-away cost around them stays
+    const notPerson=S.people&&S.people.length?([x,y])=>S.people.every(p=>(x-p.x)**2+(y-p.y)**2>((p.r||0.25)+0.05)**2):null;
+    setCloud(floorPts,S.floor); setCloud(obstPts,notPerson?S.obst.filter(notPerson):S.obst);
+    setCost(notPerson?S.cost.filter(notPerson):S.cost,S.cost_res);
     setRibbon(arcBand,S.arc,0.145);
   } else if(S.lidar_view){
     for(const c of CLASSES) setCloud(lidarPts[c.key],S.lidar_view.classes[c.key]||[]);
