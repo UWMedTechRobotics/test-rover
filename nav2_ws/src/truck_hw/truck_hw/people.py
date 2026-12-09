@@ -71,6 +71,15 @@ def project(points: np.ndarray, k: tuple, dist=()) -> tuple[np.ndarray, np.ndarr
     return np.stack([fx * x + cx, fy * y + cy], axis=1), front
 
 
+def camera_info_yaml(text: str):
+    """ROS camera_info YAML (camera_calibration's format) -> ((fx, fy, cx, cy), distortion)."""
+    import yaml
+    d = yaml.safe_load(text)
+    k = d['camera_matrix']['data']
+    return (float(k[0]), float(k[4]), float(k[2]), float(k[5])), tuple(
+        float(v) for v in (d.get('distortion_coefficients') or {}).get('data', [])[:5])
+
+
 @dataclass
 class Box:
     """A person box in pixels (centre, size) with YOLO's score."""

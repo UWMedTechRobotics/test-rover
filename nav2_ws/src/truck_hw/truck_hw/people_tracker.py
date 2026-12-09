@@ -2,8 +2,8 @@
 
     in   /lidar/obstacles      sensor_msgs/PointCloud2 (ground_filter, lidar_link), one per scan
          /camera/detections    vision_msgs/Detection2DArray (yolo_node), stamped with the image time
-         /camera/camera_info   sensor_msgs/CameraInfo (from calibration); or the camera_matrix and
-                               distortion parameters until something publishes it
+         /camera/camera_info   sensor_msgs/CameraInfo, if anything publishes it; else the
+                               camera_info_file YAML (camera.intrinsics), else camera_matrix
          TF                    lidar_link -> the detections' frame (camera_optical_frame, from
                                calibration), and `frame` (map) -> lidar_link at the scan time
     out  /people/tracks        std_msgs/String, JSON, once per scan, even when empty:
@@ -20,7 +20,7 @@ import json
 
 import numpy as np
 
-from truck_hw.people import Box, Tracker, observations
+from truck_hw.people import Box, Tracker, camera_info_yaml, observations
 
 
 def to_rt(tf):
@@ -59,6 +59,10 @@ def main():
     dist = [float(v) for v in p('distortion', [0.0])]          # plumb_bob k1 k2 p1 p2 k3
     state = dict(k=tuple(k) if len(k) == 4 else None, dist=tuple(dist), det=None, cam=None,
                  frame=None)
+    info_file = str(p('camera_info_file', ''))
+    if info_file:
+        with open(info_file) as f:
+            state['k'], state['dist'] = camera_info_yaml(f.read())
     tracker = Tracker(gate=float(p('gate', 0.7)), max_age=float(p('max_age', 1.0)))
     pub = node.create_publisher(String, p('output_topic', '/people/tracks'), 10)
     buffer = tf2_ros.Buffer()

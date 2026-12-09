@@ -157,6 +157,8 @@ def launch_setup(context):
         Node(package='truck_hw', executable='people_tracker', output='screen',
              condition=IfCondition(LaunchConfiguration('start_people')),
              parameters=[{'obstacle_topic': cfg.get('costmap', {}).get('obstacle_topic') or '/lidar/obstacles',
+                          'camera_info_file': (os.path.join(os.path.dirname(value('hw_config')), camera['intrinsics'])
+                                               if camera.get('intrinsics') else ''),
                           **(hw.get('people') or {})}]),
         # Browser view and mission control: http://<pi>:8090
         Node(package='truck_hw', executable='truck_viz', output='log',

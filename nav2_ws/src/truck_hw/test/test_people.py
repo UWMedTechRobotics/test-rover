@@ -2,7 +2,7 @@ import time
 
 import numpy as np
 
-from truck_hw.people import (Box, Observation, Tracker, blobs, cluster_labels, observations,
+from truck_hw.people import (Box, camera_info_yaml, Observation, Tracker, blobs, cluster_labels, observations,
                              project)
 
 K = (600.0, 600.0, 640.0, 360.0)
@@ -107,3 +107,13 @@ def test_scan_cost_is_small():
     for _ in range(20):
         observations(pts, CAM, WORLD, K, (-0.3, 0.1, 0, 0, 0), boxes)
     assert (time.perf_counter() - t0) / 20 < 0.05   # per scan, ~4.7k points, generous for CI
+
+
+def test_camera_info_yaml():
+    text = """image_width: 1280
+image_height: 720
+camera_matrix: {rows: 3, cols: 3, data: [537, 0, 640, 0, 537, 360, 0, 0, 1]}
+distortion_model: plumb_bob
+distortion_coefficients: {rows: 1, cols: 5, data: [-0.3, 0.1, 0, 0, 0]}
+"""
+    assert camera_info_yaml(text) == ((537.0, 537.0, 640.0, 360.0), (-0.3, 0.1, 0.0, 0.0, 0.0))
