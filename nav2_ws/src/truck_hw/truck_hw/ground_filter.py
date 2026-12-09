@@ -15,6 +15,9 @@ gate's LiDAR freshness check keeps working.
 For the browser view (truck_viz) it also publishes, per scan, a small JSON status (fit used or
 fallen back, its tilt, points per class) and, only while someone subscribes, every point with the
 class this filter gave it (/lidar/classified, field `label`: see LABELS).
+
+With obstacle_memory set, it also feeds each scan to obstacle_memory, which publishes the
+remembered obstacles for both Nav2 costmaps (/lidar/obstacle_memory), reusing this cloud.
 """
 import json
 import math
@@ -142,6 +145,10 @@ def main():
     fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1)
               for i, n in enumerate(('x', 'y', 'z', 'label'))]
     stats = {'fallback': 0, 'n': 0}
+    memory_size = float(p('obstacle_memory_size', 0.0))   # m; 0 = off
+    if memory_size > 0:
+        from truck_hw.obstacle_memory import attach
+        remember = attach(node, memory_size)
 
     def on_cloud(msg):
         raw = point_cloud2.read_points(msg, field_names=('x', 'y', 'z'), skip_nans=True)
@@ -158,6 +165,8 @@ def main():
         labels = classify(xyz, plane, min_h, max_h, min_cluster, cluster_passes)
         out = xyz[labels == OBSTACLE].astype(np.float32)
         pub.publish(point_cloud2.create_cloud_xyz32(msg.header, out))
+        if memory_size > 0:
+            remember(msg.header, xyz, out)
         counts = np.bincount(labels, minlength=len(LABELS))
         status.publish(String(data=json.dumps(dict(
             fitted=bool(fitted), floor_points=int(n), tilt_deg=tilt,
