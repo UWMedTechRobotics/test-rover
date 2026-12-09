@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from truck_hw.obstacle_memory import ObstacleMemory, VOXEL, cleared_voxels
+from truck_hw.obstacle_memory import ObstacleMemory, VOXEL, cleared_voxels, decode
 
 
 ORIGIN = np.array([0.0, 0.025, 0.125])
@@ -19,7 +19,7 @@ def test_crossing_obstacle_clears_on_first_confirmed_scan():
     background = np.array([[2.0, 0.0, 0.0]])
     _, grid = memory.update(moved, np.vstack([moved, background]), ORIGIN, ROTATION, 0.1)
     assert np.count_nonzero(grid) == 1
-    assert {tuple(cell[:2]) for cell in memory.cells} == {(20, 5)}
+    assert {tuple(cell[:2]) for cell in decode(memory.keys)} == {(20, 5)}
 
 
 @pytest.mark.parametrize('returns', [
@@ -53,7 +53,7 @@ def test_stationary_obstacle_persists_beyond_sensing_horizon():
     memory = ObstacleMemory(17.0)
     for stamp in np.linspace(0, 1.1, 12):
         memory.update(OBSTACLE, OBSTACLE, ORIGIN, ROTATION, stamp)
-    assert next(iter(memory.cells.values()))[1] is True
+    assert memory.stationary.tolist() == [True]
 
     farther = ORIGIN + np.array([-5.0, 0.0, 0.0])
     _, grid = memory.update(EMPTY, EMPTY, farther, ROTATION, 5.0)
@@ -66,6 +66,30 @@ def test_unconfirmed_obstacle_expires_outside_sensing_horizon():
     farther = ORIGIN + np.array([-5.0, 0.0, 0.0])
     _, grid = memory.update(EMPTY, EMPTY, farther, ROTATION, 1.0)
     assert not np.any(grid)
+
+
+def test_walker_is_not_stationary_but_a_standing_box_is():
+    memory = ObstacleMemory(17.0)
+    for step, stamp in enumerate(np.arange(0, 1.6, 0.2)):
+        walker = np.array([[1.025, -0.6 + 0.16 * step, 0.0]])   # 0.8 m/s across the view
+        memory.update(np.vstack([OBSTACLE + [1.0, 0, 0], walker]), walker, ORIGIN, ROTATION, stamp)
+    stationary = {tuple(key[:2]) for key in decode(memory.keys[memory.stationary])}
+    assert stationary == {(40, 0)}
+
+
+def test_cost_does_not_grow_with_python_objects():
+    """A dense scan and a few thousand remembered voxels stay whole-array work (regression guard)."""
+    import time
+
+    rng = np.random.default_rng(0)
+    returns = rng.uniform([1, -8, -1], [20, 8, 1], (49152, 3))
+    obstacles = rng.uniform([0.5, -3, -0.1], [4, 3, 0.3], (5000, 3))
+    memory = ObstacleMemory(17.0)
+    memory.update(obstacles, returns, ORIGIN, ROTATION, 0.0)
+    start = time.perf_counter()
+    memory.update(obstacles, returns, ORIGIN, ROTATION, 0.2)
+    assert len(memory.keys) > 1000
+    assert time.perf_counter() - start < 0.25
 
 
 def test_both_nav2_layers_consume_the_same_snapshot():

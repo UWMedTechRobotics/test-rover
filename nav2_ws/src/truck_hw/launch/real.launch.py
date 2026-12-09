@@ -140,7 +140,10 @@ def launch_setup(context):
              parameters=[{**mount, 'input_topic': '/lidar/points',
                           'output_topic': cfg.get('costmap', {}).get('obstacle_topic') or '/lidar/obstacles',
                           'min_height': float(cfg.get('costmap', {}).get('min_obstacle_height', 0.07)),
-                          'max_height': 0.6}]),
+                          'max_height': 0.6,
+                          # obstacle memory for both costmaps: the rolling window plus a 1 m margin
+                          'obstacle_memory_size': (float(costmap['global_rolling_size']) + 1.0
+                                                   if obstacle_memory else 0.0)}]),
         # Browser view and mission control: http://<pi>:8090
         Node(package='truck_hw', executable='truck_viz', output='log',
              condition=IfCondition(LaunchConfiguration('viz')),
@@ -165,10 +168,6 @@ def launch_setup(context):
         Node(package='robot_localization', executable='ekf_node', name='ekf_filter_node',
              output='log', parameters=[ekf, {'imu0': cfg['bno055']['imu_topic']}]),
     ]
-    if obstacle_memory:
-        drive.append(Node(package='truck_hw', executable='obstacle_memory', output='log',
-                          parameters=[{'obstacle_topic': costmap['obstacle_topic'],
-                                       'size': float(costmap['global_rolling_size']) + 1.0}]))
     for package, name in NAV2_NODES:
         overrides = {}
         if name == 'planner_server':

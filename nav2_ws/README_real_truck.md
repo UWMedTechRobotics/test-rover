@@ -105,7 +105,9 @@ Overspeed and stall faults stay latched until you disarm. Gazebo click-to-naviga
 Forward-only drives with the rolling costmaps use the ray-cleared snapshot on
 `/lidar/obstacle_memory`. A fresh background return can clear the old occupied voxels during
 the next costmap update. A missing return leaves the last observation in place within LiDAR
-range. The tracker runs at the 5 Hz local costmap rate and publishes the grid when it changes.
+range. Anything seen for 1 s or more is kept until the LiDAR sees through it. The memory runs
+inside ground_filter (no second cloud subscription) at the 5 Hz local costmap rate and publishes
+the grid when it changes.
 The gate stops and disarms if `/lidar/obstacle_memory/heartbeat` goes stale. Inspect the grid and
 `/nav/safety_status` during a tethered obstacle-crossing test. Set `costmap.obstacle_memory: false`
 in the real truck YAML to use the earlier decay settings. Enabling reverse also uses those settings.
