@@ -10,9 +10,10 @@ up a backlog), and publishes:
   http://<pi>:8082     live view with the boxes drawn (camera_node's plain view stays on 8081);
                        5 fps by default to spare the hotspot, ?fps=N for up to 15
 
-The model can be a normal Ultralytics model (yolo26n.pt, runs on the CPU) or an exported RKNN model
-folder (yolo26n_rknn_model, runs on the RK3588's NPU); see docs/ORANGE_PI.md. The node starts even
-if the model fails to load: it logs the reason and publishes nothing, and nothing else depends on it.
+The model is an INT8 RKNN export folder (yolo26n_rknn_model: the RK3588's NPU, numpy decode, no
+torch on the Pi) or a normal Ultralytics model (yolo26n.pt: the CPU, for laptops and first tests);
+see truck_hw/detectors.py and docs/ORANGE_PI.md. The node starts even if the model fails to load:
+it logs the reason and publishes nothing, and nothing else depends on it.
 """
 from __future__ import annotations
 
@@ -32,8 +33,8 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
 from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose
 
-from truck_hw.detections import (Detection, RateMeter, from_ultralytics, image_to_bgr,
-                                 stream_fps_limit)
+from truck_hw.detections import Detection, RateMeter, image_to_bgr, stream_fps_limit
+from truck_hw.detectors import NPU_CORES, make_detector
 
 VIEW_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -91,6 +92,7 @@ class _ViewHandler(BaseHTTPRequestHandler):
             self.end_headers()
             sequence = -1
             sent = 0.0
+            node.add_viewer(+1)                # JPEGs are only drawn and encoded while someone watches
             try:
                 while not node.stopping:
                     item = node.wait_for_jpeg(sequence, timeout=2.0)
@@ -108,6 +110,8 @@ class _ViewHandler(BaseHTTPRequestHandler):
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, TimeoutError):
                 pass
+            finally:
+                node.add_viewer(-1)
         else:
             self.send_error(HTTPStatus.NOT_FOUND)
 
@@ -146,7 +150,8 @@ class YoloNode(Node):
         self.declare_parameter('model', 'yolo26n.pt')
         self.declare_parameter('image_topic', '/camera/image_raw')
         self.declare_parameter('detections_topic', '/camera/detections')
-        self.declare_parameter('imgsz', 640)
+        self.declare_parameter('imgsz', 640)            # CPU models only; an RKNN export fixes its size
+        self.declare_parameter('npu_core', '0')         # RK3588 NPU core: 0, 1, 2, auto, 0_1, 0_1_2
         self.declare_parameter('conf', 0.25)
         self.declare_parameter('classes', [0])          # COCO 0 = person; [-1] = every class
         self.declare_parameter('max_rate', 15.0)        # Hz cap, so YOLO never takes the whole CPU
@@ -162,6 +167,10 @@ class YoloNode(Node):
         classes = [int(c) for c in (p('classes') or [])]
         self.classes = None if not classes or any(c < 0 for c in classes) else classes
         self.max_rate = float(p('max_rate'))
+        self.npu_core = str(p('npu_core'))
+        if self.npu_core not in NPU_CORES:
+            self.get_logger().warn(f'npu_core {self.npu_core!r} unknown, using core 0')
+            self.npu_core = '0'
 
         self._condition = threading.Condition()
         self._stop = threading.Event()
@@ -174,6 +183,7 @@ class YoloNode(Node):
         self._last_count = 0
         self._model_error: str | None = None
         self._frames_done = 0
+        self.viewers = 0
 
         self.publisher = self.create_publisher(Detection2DArray, str(p('detections_topic')), 10)
         self.create_subscription(Image, str(p('image_topic')), self._on_image, qos_profile_sensor_data)
@@ -206,16 +216,18 @@ class YoloNode(Node):
     # --- worker: load the model once, then detect on each new frame
     def _load_model(self) -> Any:
         try:
-            from ultralytics import YOLO   # imported here so a missing install only disables this node
-            return YOLO(self.model_path, task='detect')
+            detector = make_detector(self.model_path, self.classes, self.conf, imgsz=self.imgsz,
+                                     npu_core=self.npu_core)
+            self.get_logger().info(f'YOLO running with {type(detector).__name__}')
+            return detector
         except Exception as exc:  # noqa: BLE001 - any failure here must not take the node down
             self._model_error = f'{type(exc).__name__}: {exc}'
             self.get_logger().error(f'Cannot load YOLO model {self.model_path}: {self._model_error}')
             return None
 
     def _run(self) -> None:
-        model = self._load_model()
-        if model is None:
+        detect = self._load_model()
+        if detect is None:
             return
         done_seq = 0
         min_period = 1.0 / self.max_rate if self.max_rate > 0 else 0.0
@@ -228,9 +240,7 @@ class YoloNode(Node):
             started = time.monotonic()
             try:
                 frame = image_to_bgr(msg.height, msg.width, msg.encoding, msg.step, msg.data)
-                result = model.predict(frame, imgsz=self.imgsz, conf=self.conf, classes=self.classes,
-                                       verbose=False)[0]
-                detections = from_ultralytics(result, self.classes, self.conf)
+                detections = detect(frame)
             except Exception as exc:  # noqa: BLE001 - one bad frame must not stop detection
                 self.get_logger().warn(f'YOLO failed on a frame: {exc}', throttle_duration_sec=5.0)
                 continue
@@ -244,6 +254,7 @@ class YoloNode(Node):
                 self._meter.tick()
             if elapsed < min_period:
                 self._stop.wait(min_period - elapsed)
+        detect.close()
 
     def _to_message(self, image: Image, detections: list[Detection]) -> Detection2DArray:
         out = Detection2DArray()
@@ -263,7 +274,7 @@ class YoloNode(Node):
         return out
 
     def _publish_view(self, frame: Any, detections: list[Detection]) -> None:
-        if self._http is None:
+        if self._http is None or self.viewers <= 0:
             return
         ok, jpeg = cv2.imencode('.jpg', draw_boxes(frame, detections), [cv2.IMWRITE_JPEG_QUALITY, 75])
         if ok:
@@ -273,6 +284,10 @@ class YoloNode(Node):
                 self._condition.notify_all()
 
     # --- viewer support
+    def add_viewer(self, change: int) -> None:
+        with self._condition:
+            self.viewers += change
+
     def wait_for_jpeg(self, after: int, *, timeout: float) -> tuple[int, bytes] | None:
         with self._condition:
             self._condition.wait_for(lambda: (self._jpeg_seq != after and self._jpeg is not None)

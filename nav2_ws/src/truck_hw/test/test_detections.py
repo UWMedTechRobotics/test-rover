@@ -103,3 +103,54 @@ def test_viewer_stream_is_capped_to_spare_the_hotspot():
     assert stream_fps_limit('fps=60') == 15.0           # never above the YOLO rate cap
     assert stream_fps_limit('fps=0.2') == 1.0
     assert stream_fps_limit('fps=abc') == 5.0
+
+
+# --- NPU head decode (RknnDetector)
+
+from truck_hw.detections import decode_head, detections_from_head, letterbox_geometry, nms  # noqa: E402
+
+
+def _head(input_hw=(384, 640), nc=2, cells=()):
+    """Per-level head outputs, all scores very low except `cells`: (stride, row, col, class, ltrb)."""
+    outs = []
+    for stride in (8, 16, 32):
+        h, w = input_hw[0] // stride, input_hw[1] // stride
+        box, cls = np.ones((1, 4, h, w), np.float16), np.full((1, nc, h, w), -10.0, np.float16)
+        for s, row, col, c, ltrb in cells:
+            if s == stride:
+                cls[0, c, row, col] = 3.0          # sigmoid(3) = 0.95
+                box[0, :, row, col] = ltrb
+        outs += [cls, box]                         # order must not matter
+    return outs
+
+
+def test_letterbox_geometry_720p_into_384x640():
+    assert letterbox_geometry((720, 1280), (384, 640)) == (0.5, 0, 12)
+    assert letterbox_geometry((480, 640), (640, 640)) == (1.0, 0, 80)
+
+
+def test_decode_places_a_box_from_its_cell():
+    boxes, scores, ids = decode_head(_head(cells=[(16, 10, 20, 0, (2, 3, 2, 3))]), (384, 640), [0], 0.25)
+    # cell centre (20.5, 10.5) strides of 16 -> x 18.5..22.5, y 7.5..13.5
+    assert boxes.tolist() == [[296.0, 120.0, 360.0, 216.0]]
+    assert scores[0] == pytest.approx(0.9526, abs=1e-3) and ids.tolist() == [0]
+
+
+def test_decode_keeps_only_wanted_classes():
+    head = _head(cells=[(8, 1, 1, 1, (1, 1, 1, 1))])
+    assert len(decode_head(head, (384, 640), [0], 0.25)[0]) == 0
+    assert len(decode_head(head, (384, 640), None, 0.25)[0]) == 1
+
+
+def test_nms_drops_overlaps_of_the_same_class_only():
+    boxes = np.array([[0, 0, 10, 10], [1, 1, 11, 11], [0, 0, 10, 10], [50, 50, 60, 60]], float)
+    keep = nms(boxes, np.array([0.9, 0.8, 0.7, 0.6]), np.array([0, 0, 1, 0]))
+    assert keep.tolist() == [0, 2, 3]
+
+
+def test_detections_come_back_in_camera_pixels():
+    head = _head(cells=[(16, 10, 20, 0, (2, 3, 2, 3)), (16, 10, 20, 1, (2, 3, 2, 3))])
+    found = detections_from_head(head, (384, 640), (720, 1280), {0: 'person'}, [0], 0.25)
+    assert len(found) == 1 and found[0].label == 'person'
+    # input box 296..360 x 120..216 -> minus the 12 px top border, times 2
+    assert (found[0].cx, found[0].cy, found[0].w, found[0].h) == (656.0, 312.0, 128.0, 192.0)

@@ -1,0 +1,25 @@
+# Arducam UC-684 (IMX291, wide M12 lens) at 1280x720, ROS camera_info format.
+# GUESS, not calibrated: fx = fy = 640 / tan(50 deg) = 537 (a ~100 deg horizontal FOV, from the
+# listing), centre at the image middle, no distortion. A wide lens has strong barrel distortion, so
+# projections near the image edges will be off by tens of pixels until this is replaced by the
+# output of ros2 run camera_calibration cameracalibrator (docs/ORANGE_PI.md, Camera calibration).
+image_width: 1280
+image_height: 720
+camera_name: mtr_camera
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [537.0, 0.0, 640.0, 0.0, 537.0, 360.0, 0.0, 0.0, 1.0]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [0.0, 0.0, 0.0, 0.0, 0.0]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [537.0, 0.0, 640.0, 0.0, 0.0, 537.0, 360.0, 0.0, 0.0, 0.0, 1.0, 0.0]

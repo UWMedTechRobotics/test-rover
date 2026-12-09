@@ -112,13 +112,26 @@ camera:                     # truck_hw camera_node (ros2 launch ... start_camera
   topic: /camera/image_raw
   web_port: 8081            # live view: http://<pi-ip>:8081 (8090 is truck_viz)
   web_rotation_deg: 0       # turn the browser view if the camera is mounted sideways or upside down
+  # Lens model: a ROS camera_info file in this config folder. The shipped one is a GUESS (~100 deg
+  # horizontal FOV, no distortion) until calibrated: see docs/ORANGE_PI.md, Camera calibration.
+  intrinsics: camera_intrinsics.yaml
+  # Where camera_link (X forward, Y left, Z up, at the lens) sits in lidar_link. Published as TF
+  # lidar_link -> camera_link -> camera_optical_frame. GUESS: tape-measure x/y/z first, then fit
+  # with python3 nav2_ws/camera_lidar_calib.py (prints this block).
+  mount:
+    x: 0.0
+    y: 0.0
+    z: 0.10
+    roll_deg: 0.0
+    pitch_deg: 0.0          # positive = tilted DOWN, as for lidar.mount
+    yaw_deg: 0.0
 
 yolo:                       # truck_hw yolo_node (ros2 launch ... start_camera:=true start_yolo:=true)
-  # A normal Ultralytics model runs on the CPU (simple, slower). For the NPU, export it to RKNN and
-  # point this at the exported folder, e.g. ~/models/yolo26n_rknn_model (see docs/ORANGE_PI.md).
-  # Model files are not in git: copy them to ~/models on the Pi.
-  model: ~/models/yolo26n.pt
-  imgsz: 640
+  # An INT8 RKNN export folder runs on the NPU (scripts/export_yolo_rknn.sh); a .pt model runs on
+  # the CPU with Ultralytics (slow; for first tests). Models are not in git: copy them to ~/models.
+  model: ~/models/yolo26n_rknn_model
+  npu_core: '0'             # RK3588 NPU core 0, 1, 2 (or auto); one core is enough for 15 fps
+  imgsz: 640                # CPU models only: an RKNN export has its size built in (384x640)
   conf: 0.25                # lower finds more people but adds false boxes
   classes: [0]              # COCO ids; 0 = person. [-1] = every class (open question in #4)
   max_rate: 15.0            # Hz cap, so YOLO can never take the whole CPU

@@ -58,7 +58,7 @@ ros2 launch truck_hw real.launch.py max_speed:=0.35          # real DAC; starts 
 - **Live 3D view:** `http://<pi-ip>:8090` (LiDAR, obstacle map, planned path, gate state)
 - **Camera** (add `start_camera:=true` to the launch command): live view at `http://<pi-ip>:8081`,
   images on `/camera/image_raw` (check with `ros2 topic hz /camera/image_raw`, about 30 Hz)
-- **YOLO** (add `start_camera:=true start_yolo:=true`): boxes drawn on the camera at
+- **YOLO** on the NPU (add `start_camera:=true start_yolo:=true`): boxes drawn on the camera at
   `http://<pi-ip>:8082`, results on `/camera/detections` (`ros2 topic echo /camera/detections`).
   Set up once: see [YOLO on the Orange Pi](#yolo-on-the-orange-pi)
 - **Preview a plan (nothing moves):** `python3 nav2_ws/plan_preview.py 3.0 --clear`
@@ -74,40 +74,74 @@ ros2 launch truck_hw real.launch.py max_speed:=0.35          # real DAC; starts 
 (`vision_msgs/Detection2DArray`, stamped with each image's capture time). It needs the camera node
 running. If the model fails to load, it logs why and publishes nothing; the truck drives as before.
 
-**1. CPU first (simplest).** Copy a model to the Pi and install Ultralytics:
+**NPU (the default, issue #4: 15+ fps without loading the CPU).** The model runs INT8 on one of the
+RK3588's three NPU cores; the CPU only scales the frame (~1 ms) and decodes the few boxes above the
+score threshold in numpy (`truck_hw/detectors.py`). No torch or Ultralytics on the Pi.
 
 ```bash
+# 1. On x86 Linux (laptop, WSL or Colab; Rockchip's converter does not run on the Pi):
+nav2_ws/export_yolo_rknn.sh ~/truck_frames      # or with no argument: calibrate on COCO128
+scp -r yolo26n_rknn_model uwmtr@<pi-ip>:models/
+
+# 2. On the Pi, once (needs internet: the truck's hotspot has none):
+sudo cat /sys/kernel/debug/rknpu/version        # NPU driver; 0.9.x is fine for runtime 2.3.2
+ls /usr/lib/librknnrt.so || echo "copy librknnrt.so 2.3.2 from github.com/airockchip/rknn-toolkit2"
+pip install --user rknn-toolkit-lite2==2.3.2 opencv-python-headless
 sudo apt-get install -y ros-humble-vision-msgs
-mkdir -p ~/models          # copy yolo26n.pt here from a laptop (scp), the Pi's hotspot has no internet
-pip install --user ultralytics   # needs internet on the Pi (the truck's hotspot has none)
-# ~/.local already has NumPy 2.x (used by the rest of the stack); Ultralytics brings its own OpenCV
-# for it, so yolo_node runs WITHOUT PYTHONNOUSERSITE (camera_node needs it: Ubuntu's OpenCV is
-# built for NumPy 1.x). Check: python3 -c "import numpy, cv2, ultralytics; print(numpy.__version__)"
 cd ~/test-rover/nav2_ws && colcon build --base-paths src --symlink-install --packages-select truck_hw
-source install/setup.bash
-PYTHONNOUSERSITE=1 ros2 run truck_hw camera_node                 # terminal 1 (or the boot service)
-ros2 run truck_hw yolo_node --ros-args -p model:=$HOME/models/yolo26n.pt   # terminal 2
+
+# 3. Run (yolo.model in truck_hw_pi.yaml already points at ~/models/yolo26n_rknn_model):
+ros2 launch truck_hw real.launch.py part:=sensors start_camera:=true start_yolo:=true
 ```
 
-Open `http://<pi-ip>:8082`: the status line shows FPS and milliseconds per frame. On the CPU expect
-a few frames per second. The view is capped at 5 fps for the hotspot (`/stream.mjpg?fps=N`, up to
-15); YOLO itself runs as fast as it can, up to `max_rate`. While YOLO subscribes, camera_node decodes
-every frame again (~30 % of a core).
+Open `http://<pi-ip>:8082`: the status line shows FPS and milliseconds per frame (boxes are only
+drawn and JPEG-encoded while a viewer is open). Check the load with `htop` and
+`sudo cat /sys/kernel/debug/rknpu/load`.
 
-**2. NPU (the goal in #4: 15+ fps without loading the CPU).** Export the model to RKNN on an x86
-Linux machine (Google Colab works; Rockchip's converter does not run on the Pi), copy the folder to
-the Pi, and point `yolo.model` in `truck_hw_pi.yaml` at it:
+Tested so far (2026-12-09, not on the truck yet): the export, and the numpy decode against
+Ultralytics' own and against Rockchip's INT8 simulator (same people found, boxes within a few
+pixels). Still to check on the Pi: that rknn-toolkit-lite2 2.3.2 imports next to the NumPy 2.x in
+`~/.local` (if not, run yolo_node with `PYTHONNOUSERSITE=1` and the system NumPy), and the real FPS.
+Ultralytics measured ~41 ms per 640x640 frame for YOLO26n INT8 on an RK3588 (about 24 fps); our
+384x640 input is 40 % smaller, so expect roughly 25-35 ms (a guess until measured).
+
+**CPU (a laptop, or a first test).** Point `model:=` at a normal `.pt` file; this needs Ultralytics
+(`pip install --user ultralytics`, which brings torch) and gives a few frames per second on the Pi.
+
+## Camera calibration
+
+Two parts, both re-runnable, both with the same checkerboard (print it centred on a stiff board,
+about 60 x 45 cm, e.g. 10 x 7 squares of 5 cm = 9 x 6 inner corners).
+
+**1. Intrinsics (the lens).** `config/camera_intrinsics.yaml` ships a GUESS (100 deg FOV, no
+distortion). Replace it with a real calibration:
 
 ```bash
-# on Colab / x86 Linux
-pip install ultralytics
-yolo export model=yolo26n.pt format=rknn name=rk3588     # -> yolo26n_rknn_model/
-# on the Pi: Rockchip's runtime, from github.com/airockchip/rknn-toolkit2 (rknn-toolkit-lite2 wheel
-# for Python 3.10 + librknnrt.so), then:
-ros2 run truck_hw yolo_node --ros-args -p model:=$HOME/models/yolo26n_rknn_model
+sudo apt-get install -y ros-humble-camera-calibration
+ros2 run camera_calibration cameracalibrator --size 9x6 --square 0.05 --no-service-check \
+  --ros-args -r image:=/camera/image_raw
+# move the board around (all corners of the image, near, far, tilted) until CALIBRATE lights up,
+# press CALIBRATE, then SAVE: /tmp/calibrationdata.tar.gz
+tar -xzf /tmp/calibrationdata.tar.gz -C /tmp ost.yaml
+cp /tmp/ost.yaml ~/test-rover/nav2_ws/src/truck_hw/config/camera_intrinsics.yaml
 ```
 
-Not yet tested on the truck: whether the RKNN export works for YOLO26 and what FPS the NPU reaches.
+The lens is wide (~100 deg): give it plenty of samples near the image corners, where the
+distortion is strongest.
+
+**2. Extrinsics (camera <-> LiDAR).** `camera.mount` in `truck_hw_pi.yaml` places the camera in
+`lidar_link`; the launch publishes it as TF `lidar_link -> camera_link -> camera_optical_frame`
+whenever the camera runs. Tape-measure x/y/z into it first, then fit it:
+
+```bash
+python3 nav2_ws/camera_lidar_calib.py --board 9x6 --square 0.05
+```
+
+Stand the board free (on a stand or chair back) and take 8-12 samples (Enter each time): near and
+far, left and right, low and high, turned a little. `q` fits it, prints the `camera.mount` block
+to paste, the error per sample (aim for under 3 cm RMS), and writes `~/camera_lidar_check.jpg` with
+the LiDAR points drawn on the image so you can see that edges line up. Re-run after touching the
+camera or LiDAR mount.
 
 ## Known limits (see `IMPROVEMENTS.md`)
 
