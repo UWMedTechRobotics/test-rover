@@ -12,6 +12,9 @@ Rules (the page only asks; everything is decided here, in the ROS thread):
   * Simulated LiDAR: only a dry run (mock DAC) may arm.
   * One origin per drive session: map (0, 0), where the drive stack started. Goals are map points,
     so they chain; "return to start" drives there. set_home moves it.
+  * A tapped person is a goal `standoff` m short of where the tracker has them now (not where the
+    page drew them), on the line from the truck, facing them. Only the preview reads the track:
+    Go drives to that fixed point, never after a moving person.
 
 ROS is reached through `ros` (see RosLink in truck_viz): clear_costmaps(), compute_path(goal, cb),
 arm(value, cb), send_goal(goal, on_feedback, on_result, on_accept), cancel(handle). Tests use a fake.
@@ -81,11 +84,14 @@ def explain_no_path(cost_at, goal, pose, turning_radius, step=0.05):
 
 class Mission:
     def __init__(self, ros, drive_networks=('10.42.0.0/24',), deadman_s=1.0, look_s=1.5,
-                 time_limit_s=120.0, trail_step=0.05, plan_range=0.0, explain=None):
+                 time_limit_s=120.0, trail_step=0.05, plan_range=0.0, explain=None,
+                 person=lambda pid: None, standoff=1.05):
         """plan_range: half-size (m) of the square around the truck the planner can reach (rolling
         global costmap, map-frame axes); 0 = no check. explain(goal, pose): why a plan failed, in
-        words, or None for the generic message."""
+        words, or None for the generic message. person(id): that person's live track {'x', 'y'}
+        in the map frame, or None. standoff: base_link goal distance from a person's centre (m)."""
         self.ros = ros
+        self.person, self.standoff = person, float(standoff)
         self.plan_range, self.explain = float(plan_range), explain
         self.networks = list(drive_networks)
         self.deadman_s, self.look_s, self.time_limit_s = deadman_s, look_s, time_limit_s
@@ -221,7 +227,11 @@ class Mission:
                 return
             x, y = self._goal_point(args, pose)
             if x is None:
-                self.notice, self.notice_at = 'Bad goal', time.monotonic()
+                self.notice, self.notice_at = ('That person is no longer tracked' if 'person' in args
+                                               else 'Bad goal'), time.monotonic()
+                return
+            if x == 'near':
+                self.notice, self.notice_at = 'Already in front of that person', time.monotonic()
                 return
             r = self.plan_range
             if r and max(abs(x - pose['x']), abs(y - pose['y'])) > r:
@@ -234,7 +244,9 @@ class Mission:
             self._reset_goal('planning')
             self.seq += 1
             self.goal = {'x': round(x, 3), 'y': round(y, 3),
-                         'yaw': math.atan2(y - pose['y'], x - pose['x'])}
+                         'yaw': math.atan2(y - pose['y'], x - pose['x'])}   # = facing a tapped person
+            if 'person' in args:
+                self.goal['person'] = args['person']
             self.ros.clear_costmaps()      # forget trails of people setting up (go_to.py default)
             self.look_until, self.path_asked = now + self.look_s, False
             return
@@ -257,6 +269,16 @@ class Mission:
         try:
             if args.get('home'):
                 return self.home
+            if 'person' in args:
+                p = self.person(args['person'])
+                if p is None:
+                    return None, None
+                dx, dy = p['x'] - pose['x'], p['y'] - pose['y']
+                d = math.hypot(dx, dy)
+                if d <= self.standoff + 0.1:
+                    return 'near', None
+                k = (d - self.standoff) / d
+                return pose['x'] + k * dx, pose['y'] + k * dy
             if 'ahead' in args:
                 a, left = float(args['ahead']), float(args.get('left', 0.0))
                 c, s = math.cos(pose['yaw']), math.sin(pose['yaw'])
