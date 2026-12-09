@@ -116,12 +116,13 @@ camera:                     # truck_hw camera_node (ros2 launch ... start_camera
   # horizontal FOV, no distortion) until calibrated: see docs/ORANGE_PI.md, Camera calibration.
   intrinsics: camera_intrinsics.yaml
   # Where camera_link (X forward, Y left, Z up, at the lens) sits in lidar_link. Published as TF
-  # lidar_link -> camera_link -> camera_optical_frame. GUESS: tape-measure x/y/z first, then fit
-  # with python3 nav2_ws/camera_lidar_calib.py (prints this block).
+  # lidar_link -> camera_link -> camera_optical_frame. ROUGH: "a few cm to the right of the LiDAR"
+  # (right = -y). Tape-measure x/y/z, then fit with python3 nav2_ws/camera_lidar_calib.py (prints
+  # this block).
   mount:
     x: 0.0
-    y: 0.0
-    z: 0.10
+    y: -0.04
+    z: 0.0
     roll_deg: 0.0
     pitch_deg: 0.0          # positive = tilted DOWN, as for lidar.mount
     yaw_deg: 0.0
