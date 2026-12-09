@@ -25,6 +25,7 @@ from launch_ros.actions import Node
 import xacro
 import yaml
 
+from truck_hw.calibration import Mount
 from truck_hw.config import (ekf_for_humble, for_humble, turning_radius, with_controller, with_footprint, with_gate,
                              with_inflation_radius, with_rolling_global,
                              with_obstacle_topic, with_decaying_obstacles,
@@ -155,8 +156,9 @@ def launch_setup(context):
         # YOLO on the camera images -> /camera/detections (stamped with each image's time), and a
         # live view with the boxes on http://<pi>:8082. Needs start_camera:=true. Off by default;
         # like the camera, nothing in the LiDAR / Nav2 / gate path reads it.
-        # No PYTHONNOUSERSITE here (unlike camera_node): Ultralytics lives in ~/.local and brings its
-        # own OpenCV built for the NumPy 2.x there. Subscribing also turns on camera_node's decode.
+        # No PYTHONNOUSERSITE here (unlike camera_node): rknn-toolkit-lite2 (NPU) or Ultralytics (CPU)
+        # live in ~/.local with an OpenCV built for the NumPy 2.x there (docs/ORANGE_PI.md).
+        # Subscribing also turns on camera_node's decode.
         Node(package='truck_hw', executable='yolo_node', name='yolo_node', output='screen',
              condition=IfCondition(LaunchConfiguration('start_yolo')),
              parameters=[{'model': str(yolo.get('model', 'yolo26n.pt')),
@@ -166,7 +168,17 @@ def launch_setup(context):
                           'conf': float(yolo.get('conf', 0.25)),
                           'classes': [int(c) for c in yolo.get('classes', [0])] or [-1],
                           'max_rate': float(yolo.get('max_rate', 15.0)),
+                          'npu_core': str(yolo.get('npu_core', '0')),
                           'web_port': int(yolo.get('web_port', 8082))}]),
+        # Camera <-> LiDAR calibration as TF: lidar_link -> camera_link (camera.mount, fitted by
+        # nav2_ws/camera_lidar_calib.py) -> camera_optical_frame (fixed: Z forward, X right, Y down).
+        Node(package='tf2_ros', executable='static_transform_publisher', output='log',
+             name='camera_mount_tf', condition=IfCondition(LaunchConfiguration('start_camera')),
+             arguments=Mount.from_dict(camera.get('mount')).static_tf_args('lidar_link', 'camera_link')),
+        Node(package='tf2_ros', executable='static_transform_publisher', output='log',
+             name='camera_optical_tf', condition=IfCondition(LaunchConfiguration('start_camera')),
+             arguments=Mount(roll_deg=-90, yaw_deg=-90).static_tf_args(
+                 'camera_link', str(camera.get('frame_id', 'camera_optical_frame')))),
         # Browser view and mission control: http://<pi>:8090
         Node(package='truck_hw', executable='truck_viz', output='log',
              condition=IfCondition(LaunchConfiguration('viz')),
