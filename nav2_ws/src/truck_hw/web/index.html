@@ -353,24 +353,39 @@ homeDot.rotation.x=-Math.PI/2; homeDot.position.y=0.005;
 const homeLabel=label('start'); homeLabel.position.y=0.11;
 home.add(homeRing,homeDot,homeLabel); home.visible=false;
 const pastGroup=new THREE.Group(); scene.add(pastGroup);
-// people (people_tracker via truck_viz): a translucent capsule each, a ring on the floor, a short
-// heading tick when they walk, a label. A wider invisible cylinder is the tap target.
-// Positions ease toward each 5 Hz update so a walking person glides instead of jumping.
+// people (people_tracker via truck_viz), drawn like map pins: a filled disc and ring on the floor
+// at their footprint (the true position and size), a thin stem, and a round badge with a person
+// glyph that always faces the camera. A short tick on the floor shows where a walking person is
+// heading. A wider invisible cylinder is the tap target. Positions ease toward each 5 Hz update.
 const PERSON=new THREE.Color(css('--c-person')), PERSON_GOAL=new THREE.Color(ACC);
-const personGeo={body:new THREE.CapsuleGeometry(0.16,0.62,6,16), ring:new THREE.RingGeometry(0.92,1,40),
-  hit:new THREE.CylinderGeometry(1,1,1.1,12), tick:new THREE.PlaneGeometry(1,0.03)};
-const people=new Map();   // id -> {g, body, ring, tick, hit, lbl, to:{x,y}}
+function badgeTex(color){
+  const c=document.createElement('canvas'); c.width=c.height=128; const g=c.getContext('2d');
+  g.fillStyle='rgba(0,0,0,.35)'; g.beginPath(); g.arc(64,67,56,0,Math.PI*2); g.fill();        // soft shadow
+  g.fillStyle=color; g.beginPath(); g.arc(64,64,54,0,Math.PI*2); g.fill();
+  g.strokeStyle='rgba(255,255,255,.9)'; g.lineWidth=5; g.stroke();
+  g.fillStyle='#0a0b0d'; g.beginPath(); g.arc(64,46,15,0,Math.PI*2); g.fill();                 // head
+  g.beginPath(); g.moveTo(34,96); g.quadraticCurveTo(36,66,64,66); g.quadraticCurveTo(92,66,94,96); g.closePath(); g.fill();  // shoulders
+  const t=new THREE.CanvasTexture(c); t.colorSpace=THREE.SRGBColorSpace; return t;
+}
+const BADGE={idle:badgeTex(css('--c-person')), goal:badgeTex('#5aa9ff')};
+const personGeo={disc:new THREE.CircleGeometry(1,40), ring:new THREE.RingGeometry(0.9,1,40),
+  stem:new THREE.CylinderGeometry(0.006,0.006,1,6).translate(0,0.5,0),
+  hit:new THREE.CylinderGeometry(1,1,0.75,12), tick:new THREE.PlaneGeometry(1,0.03)};
+const BADGE_Y=0.5, BADGE_S=0.2;
+const people=new Map();   // id -> {g, disc, ring, stem, badge, tick, hit, to}
 const peopleGroup=new THREE.Group(); scene.add(peopleGroup); driveObjs.push(peopleGroup);
 function personObj(id){
-  const g=new THREE.Group(), mat=()=>new THREE.MeshStandardMaterial({color:PERSON,roughness:.5,transparent:true,opacity:.62,depthWrite:false});
-  const body=new THREE.Mesh(personGeo.body,mat()); body.position.y=0.47;
-  const ring=new THREE.Mesh(personGeo.ring,new THREE.MeshBasicMaterial({color:PERSON,side:THREE.DoubleSide,transparent:true,opacity:.7,depthWrite:false}));
-  ring.rotation.x=-Math.PI/2; ring.position.y=0.006;
-  const tick=new THREE.Mesh(personGeo.tick,ring.material); tick.rotation.x=-Math.PI/2; tick.position.y=0.006;
-  const hit=new THREE.Mesh(personGeo.hit,new THREE.MeshBasicMaterial({visible:false})); hit.position.y=0.55; hit.userData.person=id;
-  const lbl=label('person '+id); lbl.scale.multiplyScalar(1.6); lbl.position.y=1.1;
-  g.add(body,ring,tick,hit,lbl); peopleGroup.add(g);
-  return {g,body,ring,tick,hit,lbl,to:null};
+  const g=new THREE.Group(), floor=new THREE.MeshBasicMaterial({color:PERSON,side:THREE.DoubleSide,transparent:true,opacity:.7,depthWrite:false});
+  const disc=new THREE.Mesh(personGeo.disc,new THREE.MeshBasicMaterial({color:PERSON,side:THREE.DoubleSide,transparent:true,opacity:.14,depthWrite:false}));
+  disc.rotation.x=-Math.PI/2; disc.position.y=0.005;
+  const ring=new THREE.Mesh(personGeo.ring,floor); ring.rotation.x=-Math.PI/2; ring.position.y=0.006;
+  const stem=new THREE.Mesh(personGeo.stem,floor); stem.scale.y=BADGE_Y-BADGE_S/2;
+  const badge=new THREE.Sprite(new THREE.SpriteMaterial({map:BADGE.idle,transparent:true,depthWrite:false}));
+  badge.position.y=BADGE_Y; badge.scale.setScalar(BADGE_S);
+  const tick=new THREE.Mesh(personGeo.tick,floor); tick.rotation.x=-Math.PI/2; tick.position.y=0.006;
+  const hit=new THREE.Mesh(personGeo.hit,new THREE.MeshBasicMaterial({visible:false})); hit.position.y=0.375; hit.userData.person=id;
+  g.add(disc,ring,stem,badge,tick,hit); peopleGroup.add(g);
+  return {g,disc,ring,stem,badge,tick,hit,to:null};
 }
 function setPeople(list,target){
   const seen=new Set();
@@ -379,13 +394,21 @@ function setPeople(list,target){
     let o=people.get(p.id);
     if(!o){o=personObj(p.id); people.set(p.id,o); o.g.position.copy(W(p.x,p.y));}
     o.to=W(p.x,p.y);
-    const r=Math.max(0.15,p.r||0.25); o.ring.scale.setScalar(r); o.hit.scale.set(r+0.15,1,r+0.15);
-    const v=Math.hypot(p.vx||0,p.vy||0);   // heading tick: from the ring out, 0.5 s ahead
-    o.tick.visible=v>0.15; o.tick.scale.x=v*0.5; o.tick.rotation.z=Math.atan2(p.vy,p.vx);
-    o.tick.position.set(Math.cos(o.tick.rotation.z)*(r+v*0.25),0.006,-Math.sin(o.tick.rotation.z)*(r+v*0.25));
-    const c=p.id===target?PERSON_GOAL:PERSON; o.body.material.color.copy(c); o.ring.material.color.copy(c);
+    const r=Math.max(0.15,p.r||0.25); o.disc.scale.setScalar(r); o.ring.scale.setScalar(r); o.hit.scale.set(r+0.1,1,r+0.1);
+    const v=Math.hypot(p.vx||0,p.vy||0), h=Math.atan2(p.vy||0,p.vx||0);   // tick: from the ring out, 0.5 s ahead
+    o.tick.visible=v>0.15; o.tick.scale.x=v*0.5; o.tick.rotation.z=h;
+    o.tick.position.set(Math.cos(h)*(r+v*0.25),0.006,-Math.sin(h)*(r+v*0.25));
+    const goal=p.id===target, c=goal?PERSON_GOAL:PERSON;
+    o.ring.material.color.copy(c); o.disc.material.color.copy(c); o.badge.material.map=goal?BADGE.goal:BADGE.idle;
   }
-  for(const [id,o] of people) if(!seen.has(id)){peopleGroup.remove(o.g); o.body.material.dispose(); o.ring.material.dispose(); o.lbl.material.map.dispose(); o.lbl.material.dispose(); people.delete(id);}
+  for(const [id,o] of people) if(!seen.has(id)){peopleGroup.remove(o.g);
+    for(const m of [o.ring.material,o.disc.material,o.badge.material]) m.dispose(); people.delete(id);}
+}
+function animatePeople(){
+  for(const o of people.values()){
+    if(o.to) o.g.position.lerp(o.to,0.15);
+    o.badge.scale.setScalar(o.badge.scale.x+((o.hit.userData.person===hoverPerson?1.2:1)*BADGE_S-o.badge.scale.x)*0.25);
+  }
 }
 let hoverPerson=null;
 function personAt(ev){
@@ -490,8 +513,7 @@ cv.addEventListener('pointerdown',e=>{
 cv.addEventListener('pointermove',e=>{
   const ok=goalsAllowed()&&S.mission.you_may_drive&&e.pointerType==='mouse'&&!ptrs.size;
   const who=ok?personAt(e):null;
-  if(who!==hoverPerson){const o=people.get(hoverPerson); if(o) o.body.material.opacity=.62;
-    hoverPerson=who; if(who!=null) people.get(who).body.material.opacity=.9;}
+  hoverPerson=who;
   const p=ok&&who==null&&groundAt(e); ghost.visible=!!p; if(p) ghost.position.set(p.x,0.004,-p.y);
   cv.style.cursor=ptrs.size?'':who!=null?'pointer':ok?'crosshair':'grab';
   if(!ptrs.has(e.pointerId)||!gesture) return;
@@ -586,7 +608,7 @@ function frame(t){
     $('recenter').hidden=following();
     const driving=S.mission.phase==='driving';
     const k=driving?((t/1400)%1):0;
-    for(const o of people.values()) if(o.to) o.g.position.lerp(o.to,0.15);
+    animatePeople();
     goalPulse.visible=driving; goalPulse.scale.setScalar(1+k*1.6); goalPulse.material.opacity=.55*(1-k);
   }
   if(view!=='camera') renderer.render(scene,camera);   // the camera tab covers the 3D view
@@ -724,7 +746,7 @@ function sheet(){
   } else if(m.phase==='preview'){
     const L=pathLen(m.preview), eta=L/Math.max(0.05,S.stack.max_speed*0.75);
     live('preview'+L.toFixed(2)+may,`<div class="eyebrow">Goal ${tag}</div>
-      <div class="title num">${m.goal&&m.goal.person!=null?'To person '+esc(m.goal.person)+' · ':''}${L.toFixed(1)} m path</div>
+      <div class="title num">${m.goal&&m.goal.person!=null?'To the person · ':''}${L.toFixed(1)} m path</div>
       <div class="sub">${m.goal&&m.goal.person!=null?'Stops in front of them, facing them, where they are now. ':''}About ${Math.max(1,Math.round(eta))} s at up to ${S.stack.max_speed.toFixed(2)} m/s. Nothing moves until Go.</div>
       <div class="actions"><button class="btn grow" data-do="cancel">Cancel</button>
         <button class="btn primary grow" data-do="go" ${may?'':'disabled'}>Go</button></div>`);
