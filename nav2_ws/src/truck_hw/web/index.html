@@ -8,7 +8,7 @@
   --bg:#0a0b0d; --glass:rgba(17,19,23,.74); --glass-2:rgba(255,255,255,.055); --hair:rgba(255,255,255,.075);
   --t1:#edeff2; --t2:#9aa1ad; --t3:#5e6672;
   --accent:#5aa9ff; --accent-ink:#06121f; --go:#3ad29f; --warn:#f2b544; --stop:#ff5a5f;
-  --c-obstacle:#f4f6f8; --c-noise:#ff4f97; --c-floor:#3d6390; --c-high:#8f80e6; --c-self:#f2b544;
+  --c-obstacle:#f4f6f8; --c-noise:#ff4f97; --c-floor:#3d6390; --c-high:#8f80e6; --c-self:#f2b544; --c-person:#4fe0c8;
   --r-sheet:20px; --r-btn:12px; --ease:cubic-bezier(.2,.7,.2,1);
   --font:"Inter var","Inter",ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
 }
@@ -353,6 +353,63 @@ homeDot.rotation.x=-Math.PI/2; homeDot.position.y=0.005;
 const homeLabel=label('start'); homeLabel.position.y=0.11;
 home.add(homeRing,homeDot,homeLabel); home.visible=false;
 const pastGroup=new THREE.Group(); scene.add(pastGroup);
+// people (people_tracker via truck_viz): a small soft figure each (head and rounded shoulders,
+// 0.4 m: about the truck's scale, so it never hides the scene), standing in a filled disc and
+// ring on the floor at their footprint (the true position and size). A short tick on the floor
+// shows where a walking person is heading. A wider invisible cylinder is the tap target.
+// Positions ease toward each 5 Hz update. Geometry is shared by everyone.
+const PERSON=new THREE.Color(css('--c-person')), PERSON_GOAL=new THREE.Color(ACC);
+const bust=[[0,0],[.1,0],[.112,.012],[.115,.08],[.11,.14],[.095,.185],[.07,.215],[.04,.232],[0,.238]].map(([x,y])=>new THREE.Vector2(x,y));
+const personGeo={bust:new THREE.LatheGeometry(bust,32), head:new THREE.SphereGeometry(0.068,28,18).translate(0,0.318,0),
+  disc:new THREE.CircleGeometry(1,40), ring:new THREE.RingGeometry(0.9,1,40),
+  hit:new THREE.CylinderGeometry(1,1,0.5,12), tick:new THREE.PlaneGeometry(1,0.03)};
+const people=new Map();   // id -> {g, fig, mat, disc, ring, tick, hit, to}
+const peopleGroup=new THREE.Group(); scene.add(peopleGroup); driveObjs.push(peopleGroup);
+function personObj(id){
+  const g=new THREE.Group(), fig=new THREE.Group();
+  const mat=new THREE.MeshStandardMaterial({color:PERSON,roughness:.4,metalness:0,emissive:PERSON,emissiveIntensity:.18});
+  fig.add(new THREE.Mesh(personGeo.bust,mat),new THREE.Mesh(personGeo.head,mat));
+  const floor=new THREE.MeshBasicMaterial({color:PERSON,side:THREE.DoubleSide,transparent:true,opacity:.7,depthWrite:false});
+  const disc=new THREE.Mesh(personGeo.disc,new THREE.MeshBasicMaterial({color:PERSON,side:THREE.DoubleSide,transparent:true,opacity:.14,depthWrite:false}));
+  disc.rotation.x=-Math.PI/2; disc.position.y=0.005;
+  const ring=new THREE.Mesh(personGeo.ring,floor); ring.rotation.x=-Math.PI/2; ring.position.y=0.006;
+  const tick=new THREE.Mesh(personGeo.tick,floor); tick.rotation.x=-Math.PI/2; tick.position.y=0.006;
+  const hit=new THREE.Mesh(personGeo.hit,new THREE.MeshBasicMaterial({visible:false})); hit.position.y=0.25; hit.userData.person=id;
+  g.add(fig,disc,ring,tick,hit); peopleGroup.add(g);
+  return {g,fig,mat,disc,ring,tick,hit,to:null};
+}
+function setPeople(list,target){
+  const seen=new Set();
+  for(const p of list){
+    seen.add(p.id);
+    let o=people.get(p.id);
+    if(!o){o=personObj(p.id); people.set(p.id,o); o.g.position.copy(W(p.x,p.y));}
+    o.to=W(p.x,p.y);
+    const r=Math.max(0.15,p.r||0.25); o.disc.scale.setScalar(r); o.ring.scale.setScalar(r); o.hit.scale.set(r+0.1,1,r+0.1);
+    const v=Math.hypot(p.vx||0,p.vy||0), h=Math.atan2(p.vy||0,p.vx||0);   // tick: from the ring out, 0.5 s ahead
+    o.tick.visible=v>0.15; o.tick.scale.x=v*0.5; o.tick.rotation.z=h;
+    o.tick.position.set(Math.cos(h)*(r+v*0.25),0.006,-Math.sin(h)*(r+v*0.25));
+    const goal=p.id===target, c=goal?PERSON_GOAL:PERSON;
+    o.ring.material.color.copy(c); o.disc.material.color.copy(c); o.mat.color.copy(c); o.mat.emissive.copy(c);
+  }
+  for(const [id,o] of people) if(!seen.has(id)){peopleGroup.remove(o.g);
+    for(const m of [o.ring.material,o.disc.material,o.mat]) m.dispose(); people.delete(id);}
+}
+function animatePeople(){
+  for(const o of people.values()){
+    if(o.to) o.g.position.lerp(o.to,0.15);
+    o.fig.scale.setScalar(o.fig.scale.x+((o.hit.userData.person===hoverPerson?1.12:1)-o.fig.scale.x)*0.25);
+  }
+}
+let hoverPerson=null;
+function personAt(ev){
+  if(!people.size||view!=='drive') return null;
+  const r=renderer.domElement.getBoundingClientRect();
+  ndc.set(((ev.clientX-r.left)/r.width)*2-1, -((ev.clientY-r.top)/r.height)*2+1);
+  ray.setFromCamera(ndc,camera);
+  const h=ray.intersectObjects([...people.values()].map(o=>o.hit),false)[0];
+  return h?h.object.userData.person:null;
+}
 const trail=new THREE.Line(new THREE.BufferGeometry(),new THREE.LineBasicMaterial({color:0xedeff2,transparent:true,opacity:.22}));
 trail.position.y=0.003; trail.frustumCulled=false; scene.add(trail);
 
@@ -401,7 +458,7 @@ function legend(){
     el.className='glass';
     const sw=(c,t)=>`<div class="item"><i class="sw" style="background:${c}"></i><span>${t}</span><span></span></div>`;
     el.innerHTML=sw('#ff5a5f','Blocked')+sw('#ff8a3d','Too close for the truck')+sw('rgba(242,181,68,.6)','Keep-away cost')
-      +sw('#e8ecf1','Obstacle points')+sw('#5aa9ff','Path · dashed until Go')+sw('rgba(237,239,242,.5)','Driven so far');
+      +sw('#e8ecf1','Obstacle points')+sw(css('--c-person'),'Person · tap to go to them')+sw('#5aa9ff','Path · dashed until Go')+sw('rgba(237,239,242,.5)','Driven so far');
   }
 }
 legend(); layers();
@@ -446,8 +503,10 @@ cv.addEventListener('pointerdown',e=>{
 });
 cv.addEventListener('pointermove',e=>{
   const ok=goalsAllowed()&&S.mission.you_may_drive&&e.pointerType==='mouse'&&!ptrs.size;
-  const p=ok&&groundAt(e); ghost.visible=!!p; if(p) ghost.position.set(p.x,0.004,-p.y);
-  cv.style.cursor=ptrs.size?'':ok?'crosshair':'grab';
+  const who=ok?personAt(e):null;
+  hoverPerson=who;
+  const p=ok&&who==null&&groundAt(e); ghost.visible=!!p; if(p) ghost.position.set(p.x,0.004,-p.y);
+  cv.style.cursor=ptrs.size?'':who!=null?'pointer':ok?'crosshair':'grab';
   if(!ptrs.has(e.pointerId)||!gesture) return;
   ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
   if(gesture.mode==='two'&&ptrs.size===2){
@@ -466,6 +525,7 @@ const release=e=>{
   else if(ptrs.size===1&&g&&g.mode==='two'){const [q]=[...ptrs.values()]; gesture={mode:'turn',moved:true,sx:q.x,sy:q.y,lx:q.x,ly:q.y};}
   if(!wasTap||!goalsAllowed()) return;
   if(!S.mission.you_may_drive){toast("Join the rover's hotspot to set goals"); return;}
+  const who=personAt(e); if(who!=null) return mission('preview',{person:who});
   const p=groundAt(e); if(p) mission('preview',{x:+p.x.toFixed(3),y:+p.y.toFixed(3)});
 };
 cv.addEventListener('pointerup',release); cv.addEventListener('pointercancel',release);
@@ -487,7 +547,11 @@ function apply(){
   const m=S.mission;
   beats(m.you_hold||m.phase==='arming');
   if(view==='drive'){
-    setCloud(floorPts,S.floor); setCloud(obstPts,S.obst); setCost(S.cost,S.cost_res);
+    // a tracked person's own LiDAR points and blocked cells are drawn as the figure instead (the
+    // planner still sees them all); the keep-away cost around them stays
+    const notPerson=S.people&&S.people.length?([x,y])=>S.people.every(p=>(x-p.x)**2+(y-p.y)**2>((p.r||0.25)+0.05)**2):null;
+    setCloud(floorPts,S.floor); setCloud(obstPts,notPerson?S.obst.filter(notPerson):S.obst);
+    setCost(notPerson?S.cost.filter(notPerson):S.cost,S.cost_res);
     setRibbon(arcBand,S.arc,0.145);
   } else if(S.lidar_view){
     for(const c of CLASSES) setCloud(lidarPts[c.key],S.lidar_view.classes[c.key]||[]);
@@ -506,6 +570,7 @@ function apply(){
   home.visible=up; home.position.copy(W(m.home[0],m.home[1]));
   const pz=S.pose||{x:0,y:0}; homeLabel.visible=Math.hypot(pz.x-m.home[0],pz.y-m.home[1])>0.6;   // not inside the truck
   setPast(m.past);
+  setPeople(S.people||[],m.goal&&['planning','preview','arming','driving'].includes(m.phase)?m.goal.person:null);
   trail.geometry.dispose(); trail.geometry=new THREE.BufferGeometry().setFromPoints((m.trail||[]).map(([x,y])=>W(x,y)));
   layers(); systems(); topbar(); sheet(); notices();
 }
@@ -538,6 +603,7 @@ function frame(t){
     $('recenter').hidden=following();
     const driving=S.mission.phase==='driving';
     const k=driving?((t/1400)%1):0;
+    animatePeople();
     goalPulse.visible=driving; goalPulse.scale.setScalar(1+k*1.6); goalPulse.material.opacity=.55*(1-k);
   }
   if(view!=='camera') renderer.render(scene,camera);   // the camera tab covers the 3D view
@@ -657,9 +723,9 @@ function sheet(){
       <div class="sub">Something else armed it (a terminal or go_to.py).</div>
       <div class="actions"><button class="btn stop" data-do="stop">Stop</button></div>`);
   } else if(m.phase==='idle'){
-    live('idle'+may+dry,`
+    live('idle'+may+dry+!!(S.people&&S.people.length),`
       <div class="eyebrow">Ready ${tag}</div>
-      <div class="title">${may?'Tap the ground to set a goal':'Watching'}</div>
+      <div class="title">${may?(S.people&&S.people.length?'Tap a person or the ground':'Tap the ground to set a goal'):'Watching'}</div>
       <div class="sub">${may?'You’ll see the path before anything moves.':'Join the rover’s hotspot to set goals and drive.'}</div>
       <div class="actions">
         <button class="btn grow" data-do="ahead" ${may?'':'disabled'}>Ahead 1 m</button>
@@ -675,8 +741,8 @@ function sheet(){
   } else if(m.phase==='preview'){
     const L=pathLen(m.preview), eta=L/Math.max(0.05,S.stack.max_speed*0.75);
     live('preview'+L.toFixed(2)+may,`<div class="eyebrow">Goal ${tag}</div>
-      <div class="title num">${L.toFixed(1)} m path</div>
-      <div class="sub">About ${Math.max(1,Math.round(eta))} s at up to ${S.stack.max_speed.toFixed(2)} m/s. Nothing moves until Go.</div>
+      <div class="title num">${m.goal&&m.goal.person!=null?'To the person · ':''}${L.toFixed(1)} m path</div>
+      <div class="sub">${m.goal&&m.goal.person!=null?'Stops in front of them, facing them, where they are now. ':''}About ${Math.max(1,Math.round(eta))} s at up to ${S.stack.max_speed.toFixed(2)} m/s. Nothing moves until Go.</div>
       <div class="actions"><button class="btn grow" data-do="cancel">Cancel</button>
         <button class="btn primary grow" data-do="go" ${may?'':'disabled'}>Go</button></div>`);
   } else if(m.phase==='arming'||m.phase==='driving'){

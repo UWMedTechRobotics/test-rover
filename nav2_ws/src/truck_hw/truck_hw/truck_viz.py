@@ -16,6 +16,10 @@ messages on the Pi.
 Status panel: how fresh each part of the stack is (age of its last message, rate) plus IMU
 calibration, floor-fit state and the DAC backend.
 
+People: tracked people from /people/tracks (people_tracker; std_msgs/String JSON
+{"stamp", "frame", "people": [{"id", "x", "y", "vx", "vy", "conf", "r"}]}), drawn as tappable
+markers. Tapping one previews a goal `person_standoff` m from them (truck's front to their centre).
+
 Mission control (POST /api/stack, /api/mission): start / stop the drive layer, preview a goal,
 Go, Stop. The rules (hotspot-only driving, dead-man beat, always disarm at the end) live in
 mission.Mission; starting and stopping the drive layer in stack.StackControl.
@@ -186,6 +190,24 @@ class RosLink:
         handle.cancel_goal_async()
 
 
+def people_in_map(msg, to_map):
+    """/people/tracks JSON -> [{'id', 'x', 'y', 'vx', 'vy', 'conf', 'r'}] in the map frame.
+    The tracker says "lidar_link" while it has no map TF: those go through the viewer's own pose."""
+    people = [p for p in msg.get('people', []) if 'id' in p and 'x' in p and 'y' in p]
+    if not people:
+        return []
+    xy = np.array([[p['x'], p['y']] for p in people], dtype=float)
+    v = np.array([[p.get('vx', 0.0), p.get('vy', 0.0)] for p in people], dtype=float)
+    if msg.get('frame', 'map') not in ('map', 'odom'):
+        o = to_map(np.zeros((1, 3)))[1][0, :2]
+        xy = to_map(np.c_[xy, np.zeros(len(xy))])[1][:, :2]
+        v = to_map(np.c_[v, np.zeros(len(v))])[1][:, :2] - o     # rotate only
+    return [{'id': p['id'], 'x': round(float(a), 2), 'y': round(float(b), 2),
+             'vx': round(float(c), 2), 'vy': round(float(d), 2),
+             'conf': round(float(p.get('conf', 1.0)), 2), 'r': float(p.get('r', 0.25))}
+            for p, (a, b), (c, d) in zip(people, xy, v)]
+
+
 def sample(xyz, limit):
     """Evenly spaced subset of at most `limit` rows."""
     if len(xyz) <= limit:
@@ -195,7 +217,8 @@ def sample(xyz, limit):
 
 # LiDAR view: most points kept per class (noise and obstacles are what the view is about)
 CLASS_LIMITS = {'floor': 3500, 'high': 2000, 'noise': 1500, 'obstacle': 4000, 'self': 800}
-SOURCES = ('lidar', 'ground', 'imu', 'lidar_odom', 'ekf', 'gate', 'driver', 'plan')
+SOURCES = ('lidar', 'ground', 'imu', 'lidar_odom', 'ekf', 'gate', 'driver', 'plan', 'people')
+PEOPLE_MAX_AGE = 1.5   # s: a track not refreshed for this long is no longer drawn or tappable
 
 
 def main():
@@ -237,7 +260,7 @@ def main():
     st = {'pose': None, 'speed': 0.0, 'floor': [], 'obst': [], 'cost': [], 'cost_res': 0.1,
           'path': [], 'arc': [], 'lookahead': None, 'gate': {}, 'driver': {}, 'tracking': False,
           'nearest': None, 'togo': None, 'outline': outline, 'ground': {}, 'imu': {}, 'lidar_source': None,
-          'stack_state': 'off'}
+          'stack_state': 'off', 'people': []}
     # LiDAR view: filled only while a browser asks for it (see want_lidar / lidar_subs)
     lv = {'classes': {k: [] for k in CLASS_LIMITS}, 'self_count': 0, 'until': 0.0}
     grid = {'msg': None, 'data': None}
@@ -310,6 +333,21 @@ def main():
         with lock:
             lv['classes']['self'], lv['self_count'] = np.round(m, 3).tolist(), len(body)
 
+    def on_people(msg):
+        try:
+            people = people_in_map(json.loads(msg.data), to_map)
+        except (ValueError, TypeError, AttributeError):
+            return
+        health.mark('people')
+        with lock:
+            st['people'] = people
+
+    def live_people():
+        return st['people'] if fresh('people', PEOPLE_MAX_AGE) else []
+
+    def person(pid):
+        return next((p for p in live_people() if p['id'] == pid), None)
+
     lidar_subs = []
 
     def lidar_view_subscriptions():
@@ -368,6 +406,7 @@ def main():
                              marked('lidar_odom', lambda m: st.__setitem__('tracking', m.data)), 10)
     # only fake_lidar (sensors.launch.py) publishes this; silence = the real driver
     node.create_subscription(String, '/lidar/source', on_json('source', 'lidar_source'), 10)
+    node.create_subscription(String, p('people_topic', '/people/tracks'), on_people, 10)
     node.create_timer(0.5, lidar_view_subscriptions)
 
     # ---------- mission control ----------
@@ -386,7 +425,8 @@ def main():
         return int(grid['data'][j * info.width + i])
 
     mission = Mission(link, drive_networks=drive_networks, plan_range=float(p('plan_range', 0.0)),
-                      explain=lambda goal, pose: explain_no_path(cost_at, goal, pose, turn_r))
+                      explain=lambda goal, pose: explain_no_path(cost_at, goal, pose, turn_r),
+                      person=person, standoff=float(p('person_standoff', 0.8)) + outline[1])
     stack = StackControl()
     was = {'up': False}
 
@@ -477,7 +517,7 @@ def main():
                     lv['until'] = time.monotonic() + 3.0
                 client, _, ip = self.who()
                 with lock:
-                    out = dict(st, health=health.snapshot(SOURCES))
+                    out = dict(st, health=health.snapshot(SOURCES), people=live_people())
                     out['simulated'] = simulated()
                     out['mission'] = mission.snapshot(client, ip)
                     out['stack'] = {'state': st['stack_state'], 'error': stack.error, 'max_speed': max_speed,

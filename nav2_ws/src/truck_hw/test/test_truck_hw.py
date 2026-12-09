@@ -830,3 +830,30 @@ def test_speed_integral_frozen_while_standing_and_drains_fast_above_target():
 
 def test_pi_cap_below_the_speed_that_tripped_overspeed():
     assert _pi_speed_control()['max_forward'] <= 0.09 < 0.10       # 0.10 reached 0.51 m/s on 2026-12-04
+
+
+def test_mission_tapped_person_goal_stops_short_facing_them():
+    from truck_hw.mission import Mission
+    tracks = {3: {'x': 3.0, 'y': 4.0}}       # 5 m away
+    m = Mission(FakeRos(), person=tracks.get, standoff=1.05)
+    assert m.command('preview', {'person': 3}, 'me', 'iPhone', HOT)[0]
+    m.tick(0.0, POSE, None, True)
+    g = m.goal
+    assert math.hypot(3.0 - g['x'], 4.0 - g['y']) == pytest.approx(1.05, abs=1e-3)
+    assert g['yaw'] == pytest.approx(math.atan2(4.0, 3.0)) and g['person'] == 3
+    for pid, where, why in ((9, None, 'no longer tracked'), (3, {'x': 0.9, 'y': 0.0}, 'Already')):
+        m = Mission(FakeRos(), person={3: where}.get, standoff=1.05)
+        m.command('preview', {'person': pid}, 'me', 'iPhone', HOT)
+        m.tick(0.0, POSE, None, True)
+        assert m.phase == 'idle' and why in m.notice
+
+
+def test_viz_people_from_lidar_frame_go_through_the_pose():
+    from truck_hw.truck_viz import people_in_map
+
+    def to_map(xyz):          # truck at (1, 2) facing +y, no mount offset
+        return xyz, np.c_[1 - xyz[:, 1], 2 + xyz[:, 0], xyz[:, 2]]
+    msg = {'frame': 'lidar_link', 'people': [{'id': 1, 'x': 2.0, 'y': 0.0, 'vx': 0.5, 'vy': 0.0}, {'x': 1}]}
+    [p] = people_in_map(msg, to_map)
+    assert (p['x'], p['y'], p['vx'], p['vy'], p['r']) == (1.0, 4.0, 0.0, 0.5, 0.25)
+    assert people_in_map(dict(msg, frame='map'), to_map)[0]['x'] == 2.0
