@@ -112,3 +112,13 @@ camera:                     # truck_hw camera_node (ros2 launch ... start_camera
   topic: /camera/image_raw
   web_port: 8081            # live view: http://<pi-ip>:8081 (8090 is truck_viz)
   web_rotation_deg: 0       # turn the browser view if the camera is mounted sideways or upside down
+
+people:                     # truck_hw people_tracker (ros2 launch ... start_people:=true); see people_tracker.py
+  frame: map                # people positions for the web view; map -> odom is identity today
+  min_score: 0.4            # YOLO person score to accept a box
+  max_sync: 0.2             # s between the image and the LiDAR scan to pair them
+  # Intrinsics come from camera.intrinsics (ROS camera_info YAML, next to this file) when set, or
+  # /camera/camera_info. Otherwise: [fx, fy, cx, cy] for the 1280x720 image, and plumb_bob
+  # distortion [k1, k2, p1, p2, k3]. [0.0] = wait for one of the others.
+  camera_matrix: [0.0]
+  distortion: [0.0]
