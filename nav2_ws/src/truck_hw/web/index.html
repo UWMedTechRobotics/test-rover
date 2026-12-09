@@ -353,39 +353,30 @@ homeDot.rotation.x=-Math.PI/2; homeDot.position.y=0.005;
 const homeLabel=label('start'); homeLabel.position.y=0.11;
 home.add(homeRing,homeDot,homeLabel); home.visible=false;
 const pastGroup=new THREE.Group(); scene.add(pastGroup);
-// people (people_tracker via truck_viz), drawn like map pins: a filled disc and ring on the floor
-// at their footprint (the true position and size), a thin stem, and a round badge with a person
-// glyph that always faces the camera. A short tick on the floor shows where a walking person is
-// heading. A wider invisible cylinder is the tap target. Positions ease toward each 5 Hz update.
+// people (people_tracker via truck_viz): a small soft figure each (head and rounded shoulders,
+// 0.4 m: about the truck's scale, so it never hides the scene), standing in a filled disc and
+// ring on the floor at their footprint (the true position and size). A short tick on the floor
+// shows where a walking person is heading. A wider invisible cylinder is the tap target.
+// Positions ease toward each 5 Hz update. Geometry is shared by everyone.
 const PERSON=new THREE.Color(css('--c-person')), PERSON_GOAL=new THREE.Color(ACC);
-function badgeTex(color){
-  const c=document.createElement('canvas'); c.width=c.height=128; const g=c.getContext('2d');
-  g.fillStyle='rgba(0,0,0,.35)'; g.beginPath(); g.arc(64,67,56,0,Math.PI*2); g.fill();        // soft shadow
-  g.fillStyle=color; g.beginPath(); g.arc(64,64,54,0,Math.PI*2); g.fill();
-  g.strokeStyle='rgba(255,255,255,.9)'; g.lineWidth=5; g.stroke();
-  g.fillStyle='#0a0b0d'; g.beginPath(); g.arc(64,46,15,0,Math.PI*2); g.fill();                 // head
-  g.beginPath(); g.moveTo(34,96); g.quadraticCurveTo(36,66,64,66); g.quadraticCurveTo(92,66,94,96); g.closePath(); g.fill();  // shoulders
-  const t=new THREE.CanvasTexture(c); t.colorSpace=THREE.SRGBColorSpace; return t;
-}
-const BADGE={idle:badgeTex(css('--c-person')), goal:badgeTex('#5aa9ff')};
-const personGeo={disc:new THREE.CircleGeometry(1,40), ring:new THREE.RingGeometry(0.9,1,40),
-  stem:new THREE.CylinderGeometry(0.006,0.006,1,6).translate(0,0.5,0),
-  hit:new THREE.CylinderGeometry(1,1,0.75,12), tick:new THREE.PlaneGeometry(1,0.03)};
-const BADGE_Y=0.5, BADGE_S=0.2;
-const people=new Map();   // id -> {g, disc, ring, stem, badge, tick, hit, to}
+const bust=[[0,0],[.1,0],[.112,.012],[.115,.08],[.11,.14],[.095,.185],[.07,.215],[.04,.232],[0,.238]].map(([x,y])=>new THREE.Vector2(x,y));
+const personGeo={bust:new THREE.LatheGeometry(bust,32), head:new THREE.SphereGeometry(0.068,28,18).translate(0,0.318,0),
+  disc:new THREE.CircleGeometry(1,40), ring:new THREE.RingGeometry(0.9,1,40),
+  hit:new THREE.CylinderGeometry(1,1,0.5,12), tick:new THREE.PlaneGeometry(1,0.03)};
+const people=new Map();   // id -> {g, fig, mat, disc, ring, tick, hit, to}
 const peopleGroup=new THREE.Group(); scene.add(peopleGroup); driveObjs.push(peopleGroup);
 function personObj(id){
-  const g=new THREE.Group(), floor=new THREE.MeshBasicMaterial({color:PERSON,side:THREE.DoubleSide,transparent:true,opacity:.7,depthWrite:false});
+  const g=new THREE.Group(), fig=new THREE.Group();
+  const mat=new THREE.MeshStandardMaterial({color:PERSON,roughness:.4,metalness:0,emissive:PERSON,emissiveIntensity:.18});
+  fig.add(new THREE.Mesh(personGeo.bust,mat),new THREE.Mesh(personGeo.head,mat));
+  const floor=new THREE.MeshBasicMaterial({color:PERSON,side:THREE.DoubleSide,transparent:true,opacity:.7,depthWrite:false});
   const disc=new THREE.Mesh(personGeo.disc,new THREE.MeshBasicMaterial({color:PERSON,side:THREE.DoubleSide,transparent:true,opacity:.14,depthWrite:false}));
   disc.rotation.x=-Math.PI/2; disc.position.y=0.005;
   const ring=new THREE.Mesh(personGeo.ring,floor); ring.rotation.x=-Math.PI/2; ring.position.y=0.006;
-  const stem=new THREE.Mesh(personGeo.stem,floor); stem.scale.y=BADGE_Y-BADGE_S/2;
-  const badge=new THREE.Sprite(new THREE.SpriteMaterial({map:BADGE.idle,transparent:true,depthWrite:false}));
-  badge.position.y=BADGE_Y; badge.scale.setScalar(BADGE_S);
   const tick=new THREE.Mesh(personGeo.tick,floor); tick.rotation.x=-Math.PI/2; tick.position.y=0.006;
-  const hit=new THREE.Mesh(personGeo.hit,new THREE.MeshBasicMaterial({visible:false})); hit.position.y=0.375; hit.userData.person=id;
-  g.add(disc,ring,stem,badge,tick,hit); peopleGroup.add(g);
-  return {g,disc,ring,stem,badge,tick,hit,to:null};
+  const hit=new THREE.Mesh(personGeo.hit,new THREE.MeshBasicMaterial({visible:false})); hit.position.y=0.25; hit.userData.person=id;
+  g.add(fig,disc,ring,tick,hit); peopleGroup.add(g);
+  return {g,fig,mat,disc,ring,tick,hit,to:null};
 }
 function setPeople(list,target){
   const seen=new Set();
@@ -399,15 +390,15 @@ function setPeople(list,target){
     o.tick.visible=v>0.15; o.tick.scale.x=v*0.5; o.tick.rotation.z=h;
     o.tick.position.set(Math.cos(h)*(r+v*0.25),0.006,-Math.sin(h)*(r+v*0.25));
     const goal=p.id===target, c=goal?PERSON_GOAL:PERSON;
-    o.ring.material.color.copy(c); o.disc.material.color.copy(c); o.badge.material.map=goal?BADGE.goal:BADGE.idle;
+    o.ring.material.color.copy(c); o.disc.material.color.copy(c); o.mat.color.copy(c); o.mat.emissive.copy(c);
   }
   for(const [id,o] of people) if(!seen.has(id)){peopleGroup.remove(o.g);
-    for(const m of [o.ring.material,o.disc.material,o.badge.material]) m.dispose(); people.delete(id);}
+    for(const m of [o.ring.material,o.disc.material,o.mat]) m.dispose(); people.delete(id);}
 }
 function animatePeople(){
   for(const o of people.values()){
     if(o.to) o.g.position.lerp(o.to,0.15);
-    o.badge.scale.setScalar(o.badge.scale.x+((o.hit.userData.person===hoverPerson?1.2:1)*BADGE_S-o.badge.scale.x)*0.25);
+    o.fig.scale.setScalar(o.fig.scale.x+((o.hit.userData.person===hoverPerson?1.12:1)-o.fig.scale.x)*0.25);
   }
 }
 let hoverPerson=null;
